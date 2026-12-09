@@ -4,6 +4,10 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
+    "test:e2e": "node test/e2e/run.cjs",
     "start": "python3 -m http.server 8080"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
   }
 }

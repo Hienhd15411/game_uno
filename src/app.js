@@ -1,8 +1,10 @@
 // NoU — giao diện. Chủ phòng chạy HostRoom (giữ luật), người khác chạy ClientRoom.
-import { COLORS, COLOR_NAME, cardLabel } from './engine.js';
+import { COLORS, COLOR_NAME, cardLabel, cardPoints, cardOwner } from './engine.js';
 import { HostRoom, ClientRoom } from './room.js';
 import { openHost, openClient, makeCode, normalizeCode } from './net.js';
-import { sound, sfx, buzz } from './sound.js';
+import { sound, sfx, buzz, music } from './sound.js';
+import { beastSVG } from './beasts.js';
+import { icon } from './icons.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
@@ -11,15 +13,21 @@ const params = new URLSearchParams(location.search);
 const NET = params.get('net') === 'local' ? 'local' : 'peer';
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const AVATARS = ['😎', '🐯', '🐼', '🐸', '🦄', '🐙', '🐵', '🐧', '🦁', '🐨', '🐲', '🤖'];
+// Avatar = phỉnh màu (c0…c11) + chữ cái đầu tên; màu khai báo ở styles.css (--av-N)
+const AVATARS = Array.from({ length: 12 }, (_, i) => 'c' + i);
+const avKey = (a) => (/^c\d{1,2}$/.test(a || '') && Number(a.slice(1)) < 12 ? a : 'c0');
+const initial = (name) => esc((String(name || '?').trim()[0] || '?').toUpperCase());
+const chip = (p, cls = '') => `<span class="chip-av ${cls}" style="--chip:var(--av-${avKey(p && p.avatar).slice(1)})" aria-hidden="true">${initial(p && p.name)}</span>`;
 const EMOJIS = ['🍅', '❤️', '💣', '😂', '😱', '👏', '🔥', '🧊'];
 const QUICK = ['Nhanh lên!', 'Đợi đấy!', 'Hay đấy!', 'Ối giời ơi', 'Xin lỗi nha', 'Cứu tôi với', 'Chơi đẹp nào', 'GG!'];
 const RULES = [
-  ['stack', 'Cộng dồn', '+2 chồng +2, +4 chồng tất cả — người cuối nhận tổng'],
+  ['stack', 'Cộng dồn', '+2 chồng +2; +4 và +10 chồng lên tất cả — người cuối nhận tổng'],
+  ['multi', 'Đánh nhiều lá giống hệt', 'Đánh 2+ lá cùng màu cùng số/chức năng một lúc (2 lá +2 = +4). Nhiều lá +4/+10 thì chọn 1 màu. 2 lá Đảo chiều cùng màu: được đánh tiếp'],
+  ['plus10', 'Lá +10', 'Thêm 2 lá +10 (đổi màu) mỗi bộ bài'],
   ['reflect', 'NoU! phản đòn', 'Bị +2/+4: đánh Đảo chiều cùng màu để dội ngược lượt phạt'],
   ['jumpIn', 'Chen ngang', 'Có lá giống hệt lá trên bàn thì đánh ngay, kể cả chưa tới lượt'],
   ['challenge', 'Thách thức +4', 'Nghi người đánh +4 còn lá đúng màu? Thách! Đúng: họ rút 4, sai: bạn rút 6'],
-  ['sevenZero', 'Luật 7–0', 'Lá 7: đổi bài với 1 người. Lá 0: cả bàn chuyền bài'],
+  ['zeroSwap', 'Lá 0 đổi bài', 'Đánh lá 0: chọn 1 người để đổi cả tay bài với họ'],
   ['drawUntil', 'Rút tới khi đánh được', 'Không có lá hợp lệ thì rút liên tục tới khi có'],
 ];
 
@@ -28,6 +36,7 @@ export const ARENAS = {
   volcano: { name: 'Núi Lửa', beast: 'Hỏa Long', emoji: '🐲', particle: '✦', desc: 'Than hồng bay lên' },
   ocean: { name: 'Vực Thẳm', beast: 'Thủy Quái', emoji: '🦑', particle: '○', desc: 'Bong bóng dưới đáy biển' },
   sky: { name: 'Thiên Không', beast: 'Kim Ưng', emoji: '🦅', particle: '✧', desc: 'Sao trời và mây vàng' },
+  noel: { name: 'Đêm Giáng Sinh', beast: 'Tuần Lộc', emoji: '🦌', particle: '❄', desc: 'Tuyết rơi, chuông leng keng' },
 };
 const arenaOf = (v) => ARENAS[v && v.rules && v.rules.arena] ? v.rules.arena : 'forest';
 function applyArena(key) {
@@ -65,19 +74,20 @@ function beastReact(kind) {
 
 const me = {
   name: localStorage.getItem('nou-name') || '',
-  avatar: localStorage.getItem('nou-avatar') || AVATARS[Math.floor(Math.random() * AVATARS.length)],
+  avatar: avKey(localStorage.getItem('nou-avatar') || AVATARS[Math.floor(Math.random() * AVATARS.length)]),
 };
 let quickTap = localStorage.getItem('nou-quick') === '1';
 let room = null;
 let view = null;
 let lastEv = 0;
-let selected = null;
+let sel = []; // các lá đang nhấc (lá đầu = lá dẫn)
 let deadline = null;
 let resultShown = false;
 let lastTick = 0;
 const handRects = new Map();
+const newIds = new Set();
+let flipPending = false;
 const thinking = new Map();
-const logItems = [];
 const cooldown = new Map();
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -107,15 +117,17 @@ function cardHTML(c) {
   else if (c.v === 'rev') { center = ICON.rev; corner = ICON.rev; }
   else if (c.v === 'd2') { center = '+2'; corner = '+2'; }
   else if (c.v === 'wild') { center = ICON.wheel; corner = '★'; }
+  else if (c.v === 'd10') { center = `<span class="d4 d10">${ICON.wheel}<b>+10</b></span>`; corner = '+10'; }
   else { center = `<span class="d4">${ICON.wheel}<b>+4</b></span>`; corner = '+4'; }
   const s = suitSvg(c.c);
   return `<div class="card col-${c.c}" data-v="${c.v}"><span class="cn tl">${corner}${s}</span><span class="band"><span class="gl">${center}</span></span><span class="cn br">${corner}${s}</span></div>`;
 }
 const BACK = '<div class="card back"><span class="bk"><span>NoU</span></span></div>';
+const BRAND = '<div class="brand"><span class="brand-fan" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1 class="logo">NoU</h1></div>';
 const ringSVG = () => '<svg class="ring" viewBox="0 0 60 60" aria-hidden="true"><circle class="bg" cx="30" cy="30" r="27"/><circle class="fg" cx="30" cy="30" r="27" pathLength="100" stroke-dasharray="100" stroke-dashoffset="0"/></svg>';
 
 const ORDER_C = { r: 0, y: 1, g: 2, b: 3, w: 4 };
-const ORDER_V = (v) => (isNum(v) ? Number(v) : { skip: 10, rev: 11, d2: 12, wild: 13, d4: 14 }[v]);
+const ORDER_V = (v) => (isNum(v) ? Number(v) : { skip: 10, rev: 11, d2: 12, wild: 13, d4: 14, d10: 15 }[v]);
 const sortHand = (h) => h.slice().sort((a, b) => ORDER_C[a.c] - ORDER_C[b.c] || ORDER_V(a.v) - ORDER_V(b.v) || a.id - b.id);
 
 // ===================== Tiện ích UI =====================
@@ -269,7 +281,7 @@ function throwEmoji(fromPid, toPid, emoji) {
   });
 }
 
-function closeOverlay() { document.querySelectorAll('.overlay, .popover, .log').forEach((e) => e.remove()); }
+function closeOverlay() { document.querySelectorAll('.overlay, .popover').forEach((e) => e.remove()); }
 
 function overlay(html, { dismiss = true } = {}) {
   closeOverlay();
@@ -283,10 +295,10 @@ function overlay(html, { dismiss = true } = {}) {
   return o;
 }
 
-function pickColor() {
+function pickColor(n = 1) {
   return new Promise((resolve) => {
-    const o = overlay(`<h2>Chọn màu tiếp theo</h2><div class="color-pick">${COLORS.map((c) => `<button class="cp-${c}" data-c="${c}">${suitSvg(c, '')}${COLOR_NAME[c]}</button>`).join('')}</div>
-      <p style="color:var(--text-dim);font-size:13px;margin:10px 0 0">Gợi ý: chọn màu bạn đang có nhiều nhất.</p>`);
+    const o = overlay(`<h2>${n > 1 ? `Chọn 1 màu cho ${n} lá` : 'Chọn màu tiếp theo'}</h2><div class="color-pick">${COLORS.map((c) => `<button class="cp-${c}" data-c="${c}">${suitSvg(c, '')}${COLOR_NAME[c]}</button>`).join('')}</div>
+      <p class="note">Gợi ý: chọn màu bạn đang có nhiều nhất.</p>`);
     o.addEventListener('click', (e) => {
       const b = e.target.closest('[data-c]');
       if (b) { o.remove(); resolve(b.dataset.c); } else if (e.target === o) resolve(null);
@@ -297,7 +309,8 @@ function pickColor() {
 function pickTarget() {
   return new Promise((resolve) => {
     const others = view.players.filter((p) => p.id !== view.you);
-    const o = overlay(`<h2>Đổi bài với ai?</h2><div class="target-pick">${others.map((p) => `<button data-t="${p.id}"><span class="av">${esc(p.avatar)}</span>${esc(p.name)}<span class="spacer" style="flex:1"></span>${p.count} lá</button>`).join('')}</div>`);
+    const o = overlay(`<h2>Đổi cả tay bài với ai?</h2><div class="target-pick">${others.map((p) => `<button data-t="${p.id}">${chip(p)}<span class="grow">${esc(p.name)}</span><b>${p.count} lá</b></button>`).join('')}</div>
+      <p class="note">Bạn sẽ nhận toàn bộ bài của người đó, họ nhận bài của bạn.</p>`);
     o.addEventListener('click', (e) => {
       const b = e.target.closest('[data-t]');
       if (b) { o.remove(); resolve(b.dataset.t); } else if (e.target === o) resolve(null);
@@ -316,30 +329,34 @@ function renderHome(err = '') {
   view = null;
   const roomParam = normalizeCode(params.get('room'));
   app.innerHTML = `<section class="screen"><div class="panel">
-    <h1 class="logo" aria-label="NoU"><span>N</span><span>o</span><span>U</span></h1>
+    ${BRAND}
     <p class="tagline">Game bài đổi màu — tạo phòng, gửi mã, chơi ngay.</p>
-    <div class="field"><label for="nm">Tên của bạn</label>
+    <div class="card-box"><div class="field"><label for="nm">Tên của bạn</label>
       <input id="nm" class="input" maxlength="16" value="${esc(me.name)}" placeholder="Nhập tên" autocomplete="nickname"></div>
-    <div class="field"><label id="avl">Chọn avatar</label>
-      <div class="avatars" role="group" aria-labelledby="avl">${AVATARS.map((a) => `<button type="button" data-av="${a}" aria-pressed="${a === me.avatar}" aria-label="Avatar ${a}">${a}</button>`).join('')}</div></div>
-    <div class="stack">
+    <div class="field" style="margin-bottom:0"><label id="avl">Màu phỉnh</label>
+      <div class="avatars" role="group" aria-labelledby="avl">${AVATARS.map((a, i) => `<button type="button" data-av="${a}" aria-pressed="${a === me.avatar}" aria-label="Màu ${i + 1}">${chip({ avatar: a, name: me.name || '?' })}</button>`).join('')}</div></div></div>
+    <div class="card-box"><div class="stack">
       ${roomParam ? `<button class="btn primary big" id="join-direct">Vào phòng ${roomParam}</button><div class="divider">hoặc</div>` : ''}
       <button class="btn ${roomParam ? '' : 'primary'} big" id="create">Tạo phòng mới</button>
-      <div class="row"><input id="code" class="input code" maxlength="4" placeholder="MÃ" aria-label="Mã phòng 4 ký tự" autocomplete="off"><button class="btn" id="join" style="flex:0 0 auto">Vào phòng</button></div>
-      <button class="btn ghost" id="solo">Chơi một mình với bot</button>
-    </div>
+      <div class="row"><input id="code" class="input code grow" maxlength="4" placeholder="MÃ" aria-label="Mã phòng 4 ký tự" autocomplete="off"><button class="btn" id="join">Vào phòng</button></div>
+      <button class="btn ghost" id="solo">${icon('robot')} Chơi một mình với bot</button>
+    </div></div>
     <p class="err" id="err" role="alert">${esc(err)}</p>
-    <details class="howto"><summary>Cách chơi NoU</summary><ul>
+    <details class="howto"><summary>${icon('question')} Cách chơi NoU</summary><ul>
       <li>Đánh lá <b>cùng màu</b> hoặc <b>cùng số/biểu tượng</b> với lá trên bàn. Lá Đổi màu đánh lúc nào cũng được.</li>
       <li>Hết bài trước là thắng; điểm = tổng bài còn lại của người khác.</li>
       <li>Còn 1 lá phải bấm <b>NoU!</b> — ai bấm <b>BẮT!</b> trước thì bạn rút 2.</li>
       <li><b>Phản đòn NoU!</b>: bị +2/+4 thì đánh Đảo chiều cùng màu để dội lại.</li>
       <li><b>Chen ngang</b>: có lá giống hệt lá trên bàn thì đánh ngay dù chưa tới lượt.</li>
-      <li>Chạm avatar người khác để ném emoji hoặc giục họ.</li>
+      <li>Lá <b>0</b>: chọn 1 người để đổi cả tay bài. Nhiều lá giống hệt có thể đánh cùng lúc.</li>
+      <li>Chạm phỉnh của người khác để ném cảm xúc hoặc giục họ.</li>
     </ul></details>
   </div></section>`;
   const nm = $('#nm');
-  nm.addEventListener('input', () => { me.name = nm.value.trim(); });
+  nm.addEventListener('input', () => {
+    me.name = nm.value.trim();
+    app.querySelectorAll('[data-av] .chip-av').forEach((c) => { c.innerHTML = initial(me.name || '?'); });
+  });
   app.querySelectorAll('[data-av]').forEach((b) => b.addEventListener('click', () => {
     me.avatar = b.dataset.av;
     app.querySelectorAll('[data-av]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
@@ -358,7 +375,7 @@ function renderHome(err = '') {
 }
 
 function busy(text) {
-  app.innerHTML = `<section class="screen"><div class="panel" style="text-align:center"><p class="logo" style="font-size:48px" aria-hidden="true"><span>N</span><span>o</span><span>U</span></p><p>${esc(text)}</p></div></section>`;
+  app.innerHTML = `<section class="screen"><div class="panel" style="text-align:center">${BRAND}<p>${esc(text)}</p></div></section>`;
 }
 
 const listener = {
@@ -421,24 +438,26 @@ function renderLobby() {
   const hasScores = Object.values(v.scores || {}).some((x) => x > 0);
   applyArena(arenaOf(v));
   app.innerHTML = `<section class="screen"><div class="panel">
-    <div class="room-code"><small>Mã phòng — gửi cho bạn bè</small><div class="code" aria-label="Mã phòng ${v.code.split('').join(' ')}">${v.code}</div>
-      <div class="row" style="margin-top:10px"><button class="btn" id="copy">Sao chép link mời</button>${navigator.share ? '<button class="btn" id="share">Chia sẻ</button>' : ''}</div></div>
-    <ul class="seat-list" aria-label="Người chơi">${v.seats.map((s) => `<li><span class="av">${esc(s.avatar)}</span><span class="nm">${esc(s.name)}${s.id === v.you ? ' (bạn)' : ''}</span>
-      ${s.host ? '<span class="tag host">Chủ phòng</span>' : ''}${s.bot ? '<span class="tag">Bot</span>' : ''}${!s.connected ? '<span class="tag off">Mất kết nối</span>' : ''}
+    <div class="card-box room-code"><span class="label">Mã phòng — gửi cho bạn bè</span><div class="code" aria-label="Mã phòng ${v.code.split('').join(' ')}">${v.code}</div>
+      <div class="row"><button class="btn grow" id="copy">${icon('copy')} Sao chép link</button>${navigator.share ? `<button class="btn grow" id="share">${icon('share_network')} Chia sẻ</button>` : ''}</div></div>
+    <div class="card-box"><h3 class="section-title"><span>Người chơi · ${v.seats.length}/8</span>${host ? `<button class="btn" id="addbot" ${v.seats.length >= 8 ? 'disabled' : ''}>${icon('plus')} Bot</button>` : ''}</h3>
+    <ul class="seat-list" aria-label="Người chơi">${v.seats.map((s) => `<li>${chip(s, 'sm')}<span class="nm">${esc(s.name)}${s.id === v.you ? ' (bạn)' : ''}</span>
+      ${s.host ? `<span class="tag host">${icon('crown')} Chủ</span>` : ''}${s.bot ? `<span class="tag">${icon('robot')} Bot</span>` : ''}${!s.connected ? `<span class="tag off">${icon('wifi_slash')} Mất mạng</span>` : ''}
       ${hasScores ? `<span class="tag">${v.scores[s.id] || 0} đ</span>` : ''}
-      ${host && !s.host ? `<button class="btn icon ghost" data-kick="${s.id}" aria-label="Mời ${esc(s.name)} ra">✕</button>` : ''}</li>`).join('')}</ul>
-    ${host ? `<button class="btn" id="addbot" ${v.seats.length >= 8 ? 'disabled' : ''}>+ Thêm bot</button>` : ''}
-    <h3 style="margin:18px 0 6px;font-size:15px">Sân đấu ${host ? '' : '<span class="tag">chủ phòng chọn</span>'}</h3>
+      ${host && !s.host ? `<button class="btn icon ghost" data-kick="${s.id}" aria-label="Mời ${esc(s.name)} ra">${icon('x')}</button>` : ''}</li>`).join('')}</ul></div>
+    <div class="card-box"><h3 class="section-title"><span>Sân đấu</span>${host ? '' : '<span class="tag">chủ phòng chọn</span>'}</h3>
     <div class="arena-pick" role="radiogroup" aria-label="Sân đấu">${Object.entries(ARENAS).map(([k, a]) => `<button class="arena-card" data-arena="${k}" role="radio" aria-checked="${arenaOf(v) === k}" ${host ? '' : 'disabled'}>
-      <span class="ae">${a.emoji}</span><b>${a.name}</b><span>${a.beast} · ${a.desc}</span></button>`).join('')}</div>
-    <h3 style="margin:18px 0 4px;font-size:15px">Luật chơi ${host ? '' : '<span class="tag">chủ phòng chỉnh</span>'}</h3>
+      <span class="ae">${beastSVG(k)}</span><b>${a.name}</b><span>${a.beast} · ${a.desc}</span></button>`).join('')}</div></div>
+    <div class="card-box"><h3 class="section-title"><span>Luật chơi</span>${host ? '' : '<span class="tag">chủ phòng chỉnh</span>'}</h3>
     <div class="rules">${RULES.map(([k, t, d]) => `<label class="rule"><input type="checkbox" data-rule="${k}" ${v.rules[k] ? 'checked' : ''} ${host ? '' : 'disabled'}><div><b>${t}</b><span>${d}</span></div></label>`).join('')}
-      <label class="rule"><div style="flex:1"><b>Thời gian mỗi lượt</b></div><select class="input" id="secs" style="width:auto" ${host ? '' : 'disabled'}>
+      <label class="rule"><div class="grow"><b>Thời gian mỗi lượt</b></div><select class="input" id="secs" ${host ? '' : 'disabled'}>
         ${[15, 25, 40, 0].map((s) => `<option value="${s}" ${v.rules.turnSeconds === s ? 'selected' : ''}>${s ? s + ' giây' : 'Không giới hạn'}</option>`).join('')}</select></label>
+      <label class="rule"><div class="grow"><b>Số bộ bài</b><span>Hết nọc sẽ xáo lại bài đã đánh. Nhiều người nên dùng 2 bộ.</span></div><select class="input" id="decks" ${host ? '' : 'disabled'}>
+        ${[[0, 'Tự động'], [1, '1 bộ'], [2, '2 bộ'], [3, '3 bộ']].map(([d, t]) => `<option value="${d}" ${Number(v.rules.decks || 0) === d ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label class="rule"><input type="checkbox" id="quick" ${quickTap ? 'checked' : ''}><div><b>Chạm 1 lần để đánh</b><span>Cài đặt riêng máy bạn. Tắt: chạm để nhấc lá, chạm lần nữa mới đánh.</span></div></label>
-    </div>
+    </div></div>
     <div class="stack" style="margin-top:14px">
-      ${host ? `<button class="btn primary big" id="start" ${v.seats.length < 2 ? 'disabled' : ''}>${v.seats.length < 2 ? 'Cần ít nhất 2 người' : `Bắt đầu (${v.seats.length} người)`}</button>` : '<p style="text-align:center;color:var(--text-dim)">Chờ chủ phòng bắt đầu…</p>'}
+      ${host ? `<button class="btn primary big" id="start" ${v.seats.length < 2 ? 'disabled' : ''}>${v.seats.length < 2 ? 'Cần ít nhất 2 người' : `Bắt đầu (${v.seats.length} người)`}</button>` : '<p class="tagline" style="margin:0">Chờ chủ phòng bắt đầu…</p>'}
       <button class="btn ghost" id="leave">${host ? 'Đóng phòng' : 'Rời phòng'}</button>
     </div>
   </div></section>`;
@@ -456,6 +475,7 @@ function renderLobby() {
     app.querySelectorAll('[data-rule]').forEach((c) => { c.onchange = () => room.setRules({ [c.dataset.rule]: c.checked }); });
     app.querySelectorAll('[data-arena]').forEach((b) => { b.onclick = () => room.setRules({ arena: b.dataset.arena }); });
     $('#secs').onchange = (e) => room.setRules({ turnSeconds: Number(e.target.value) });
+    $('#decks').onchange = (e) => room.setRules({ decks: Number(e.target.value) });
   }
 }
 
@@ -464,14 +484,15 @@ function buildGame() {
   closeOverlay();
   app.innerHTML = `<section class="game">
     <header class="topbar"><span class="title" aria-hidden="true">NoU</span><span class="roomtag" id="roomtag"></span><span class="spacer"></span>
+      <button class="btn icon ghost" id="b-emoji" aria-label="Thả cảm xúc">${icon('smiley')}</button>
+      <button class="btn icon ghost" id="b-chat" aria-label="Chat nhanh">${icon('chat_circle_dots')}</button>
       <button class="btn icon ghost" id="b-sound" aria-label="Bật/tắt âm thanh"></button>
-      <button class="btn icon ghost" id="b-log" aria-label="Nhật ký ván">📜</button>
-      <button class="btn icon ghost" id="b-leave" aria-label="Rời phòng">⏻</button></header>
+      <button class="btn icon ghost" id="b-leave" aria-label="Rời phòng">${icon('sign_out')}</button></header>
     <div class="opponents" id="opps" aria-label="Người chơi khác"></div>
     <div class="particles" id="particles" aria-hidden="true"></div>
     <div class="table" id="table"><div class="table3d" id="table3d">
       <div class="color-glow" id="glow"></div><div class="dir-ring" id="ring" aria-hidden="true"></div>
-      <div class="beast" id="beast" aria-hidden="true"><svg class="runes" viewBox="0 0 200 200"><circle cx="100" cy="100" r="92"/><circle cx="100" cy="100" r="78"/><path d="M100 8 L180 146 L20 146 Z M100 192 L20 54 L180 54 Z"/></svg><span class="beast-emoji" id="beast-emoji"></span><span class="beast-name" id="beast-name"></span></div>
+      <div class="beast" id="beast" aria-hidden="true"><div class="beast-art" id="beast-art"></div><span class="beast-name" id="beast-name"></span></div>
       <div class="pile"><button class="deck-btn" id="deck" aria-label="Rút bài">${BACK}${BACK}</button><div class="count" id="deckcount"></div></div>
       <div class="pile discard" id="discard"><div class="ghost"></div><div class="ghost"></div><div id="top"></div><div class="cur-color" id="curcolor"></div><div id="pending"></div></div>
     </div></div>
@@ -479,18 +500,28 @@ function buildGame() {
       <div class="me-ava" id="me-ava"></div>
       <div class="hint" id="hint" aria-live="polite"></div>
       <div class="actions" id="actions"></div>
-      <div class="social"><button class="btn icon" id="b-emoji" aria-label="Thả cảm xúc">😀</button><button class="btn icon" id="b-chat" aria-label="Chat nhanh">💬</button></div>
     </div>
     <div class="hand-wrap"><div class="hand" id="hand" role="group" aria-label="Bài của bạn"></div></div>
   </section>`;
   document.body.dataset.arena = '';
   applyArena(arenaOf(view));
-  $('#b-sound').textContent = sound.on ? '🔊' : '🔇';
-  $('#b-sound').onclick = () => { $('#b-sound').textContent = sound.toggle() ? '🔊' : '🔇'; };
-  $('#b-log').onclick = openLog;
+  const sIcon = (on) => icon(on ? 'speaker_high' : 'speaker_slash');
+  $('#b-sound').innerHTML = sIcon(sound.on);
+  $('#b-sound').onclick = () => { $('#b-sound').innerHTML = sIcon(sound.toggle()); };
   $('#b-leave').onclick = leaveRoom;
-  $('#deck').onclick = () => { if (canDraw()) act({ a: 'draw' }); };
-  $('#discard').onclick = () => { if (selected != null) attemptPlay(selected); };
+  $('#deck').onclick = () => {
+    if (!canDraw()) return;
+    if (view.pending > 0) {
+      // không tự nhận phạt khi chạm nọc — bắt buộc bấm nút "Nhận +N" cho rõ ràng
+      toast(`Bạn đang bị +${view.pending}. Đỡ bằng lá sáng màu hoặc bấm "Nhận +${view.pending}"`, true);
+      const pb = $('#pending .pending');
+      if (pb) { pb.classList.remove('shake'); void pb.offsetWidth; pb.classList.add('shake'); }
+      sfx('error');
+      return;
+    }
+    act({ a: 'draw' });
+  };
+  $('#discard').onclick = () => { if (sel.length) attemptPlay(sel); };
   $('#b-emoji').onclick = (e) => openEmojiPop(e.currentTarget, null);
   $('#b-chat').onclick = openChat;
   $('#opps').addEventListener('click', (e) => {
@@ -512,6 +543,7 @@ function act(a) {
 }
 
 function onView(v) {
+  if (params.get('debug') === '1') window.__nou = { room, view: v };
   const prev = view;
   view = v;
   if (v.phase === 'lobby') { lastEv = 0; resultShown = false; renderLobby(); return; }
@@ -522,11 +554,17 @@ function onView(v) {
   lastEv = maxN;
   deadline = v.remainingMs != null ? performance.now() + v.remainingMs : null;
   if (v.phase === 'play') resultShown = false;
-  if (selected != null && !v.hand.some((c) => c.id === selected)) selected = null;
-  if (selected != null && !v.playable.includes(selected) && !v.jumpable.includes(selected)) selected = null;
+  sel = sel.filter((id) => v.hand.some((c) => c.id === id));
+  if (sel.length && !isPlayableId(sel[0])) sel = [];
+  if (v.phase === 'play' && prev && prev.phase === 'over') music.stop();
 
   captureHandRects();
+  flipPending = true;
   renderGame();
+  const incoming = new Set();
+  for (const e of fresh) if (e.cards && cardOwner(e) === v.you && e.type !== 'start') e.cards.forEach((c) => incoming.add(c.id));
+  revealNew(incoming);
+  setTimeout(() => revealNew(new Set()), 2500); // lưới an toàn: không để lá nào bị ẩn mãi
   runEvents(fresh, prev);
   if (v.phase === 'play' && v.turn === v.you && (!prev || prev.turn !== v.you || prev.phase !== 'play')) {
     sfx('turn');
@@ -551,15 +589,15 @@ function renderGame() {
   // bàn
   $('#top').innerHTML = cardHTML(v.top);
   const cc = $('#curcolor');
-  cc.innerHTML = `${suitSvg(v.color, '')} Màu ${COLOR_NAME[v.color]}`;
+  cc.innerHTML = `${suitSvg(v.color, 'ic')} Màu ${COLOR_NAME[v.color]}`;
   cc.style.background = `var(--c-${v.color})`;
   cc.style.color = `var(--ink-${v.color})`;
-  cc.querySelector('svg') && Object.assign(cc.querySelector('svg').style, { width: '10px', height: '10px', fill: 'currentColor' });
-  $('#glow').style.background = `var(--c-${v.color})`;
+  $('#discard').style.setProperty('--cur', `var(--c-${v.color})`);
   $('#ring').classList.toggle('rev', v.dir < 0);
   const ar = ARENAS[arenaOf(v)];
   applyArena(arenaOf(v));
-  $('#beast-emoji').textContent = ar.emoji;
+  const art = $('#beast-art');
+  if (art.dataset.k !== arenaOf(v)) { art.dataset.k = arenaOf(v); art.innerHTML = beastSVG(arenaOf(v)); }
   $('#beast-name').textContent = `${ar.beast} · ${ar.name}`;
   $('#beast').classList.toggle('alert', v.players.some((p) => p.count === 1));
   $('#beast').classList.toggle('rev', v.dir < 0);
@@ -570,7 +608,7 @@ function renderGame() {
   $('#deck').setAttribute('aria-label', v.pending > 0 && myTurn() ? `Nhận ${v.pending} lá` : 'Rút bài');
   // tôi
   const mp = meP();
-  $('#me-ava').innerHTML = `${esc(mp ? mp.avatar : me.avatar)}${myTurn() ? ringSVG() : ''}`;
+  $('#me-ava').innerHTML = `${chip(mp || me)}${myTurn() ? ringSVG() : ''}`;
   renderActions();
   renderHand();
 }
@@ -581,22 +619,25 @@ function renderOpps() {
   const n = v.players.length;
   const others = [];
   for (let k = 1; k < n; k++) others.push(v.players[(i + k) % n]);
-  const arrow = `<span class="dir-arrow ${v.dir < 0 ? 'rev' : ''}" aria-hidden="true">›</span>`;
-  $('#opps').innerHTML = others.map((p, k) => {
+  const arrow = `<span class="dir-arrow ${v.dir < 0 ? 'rev' : ''}" aria-hidden="true">${icon('play')}</span>`;
+  const html = others.map((p, k) => {
     const turn = v.phase === 'play' && v.turn === p.id;
     const th = thinking.get(p.id);
     const lift = th != null && turn ? th % Math.max(1, Math.min(p.count, 8)) : -1;
     const fan = Array.from({ length: Math.min(p.count, 8) }, (_, j) => `<i class="${j === lift ? 'lift' : ''}"></i>`).join('');
     const status = p.safe ? '<span class="chip safe">NoU!</span>' : (turn && th != null ? '<span class="chip think">đang chọn…</span>' : '');
-    return `${k ? arrow : ''}<div style="position:relative">
+    return `${k ? arrow : ''}<div class="seat-wrap">
       <button class="seat ${turn ? 'turn' : ''} ${p.connected === false ? 'offline' : ''}" data-pid="${p.id}" aria-label="${esc(p.name)}, ${p.count} lá${turn ? ', đang tới lượt' : ''}${p.connected === false ? ', mất kết nối' : ''}. Chạm để ném emoji hoặc giục">
-        <div class="ava">${esc(p.avatar)}${turn ? ringSVG() : ''}<span class="cnt ${p.count === 1 ? 'one' : ''}">${p.count}</span></div>
-        <div class="nm">${p.bot ? 'Bot · ' : ''}${esc(p.name)}</div>
+        <div class="ava">${chip(p)}${turn ? ringSVG() : ''}<span class="cnt ${p.count === 1 ? 'one' : ''}">${p.count}</span></div>
+        <div class="nm">${p.bot ? icon('robot') : ''}${esc(p.name)}</div>
         <div class="mini-fan" aria-hidden="true">${fan}</div>${status}
       </button>
-      ${v.vulnerable === p.id ? `<button class="catch-btn" data-catch="${p.id}" aria-label="Bắt ${esc(p.name)} quên báo NoU">BẮT!</button>` : ''}
+      ${v.vulnerable === p.id ? `<button class="catch-btn" data-catch="${p.id}" aria-label="Bắt ${esc(p.name)} quên báo NoU">${icon('hand_grabbing')} BẮT!</button>` : ''}
     </div>`;
   }).join('');
+  // chỉ vẽ lại khi thay đổi: tránh mất cú chạm (vd. nút BẮT!) khi người khác đang nhấc lá
+  const box = $('#opps');
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
 
 function renderActions() {
@@ -614,10 +655,11 @@ function renderActions() {
     hint.classList.add('mine');
     if (v.pending > 0) {
       const ways = [];
-      if (v.rules.stack) ways.push('chồng +2/+4');
+      if (v.rules.stack) ways.push('chồng +2/+4/+10');
       if (v.rules.reflect) ways.push(`<b>NoU!</b> bằng Đảo chiều ${COLOR_NAME[v.color]}`);
       if (v.canChallenge) ways.push('thách thức');
-      h = `Bạn bị <b>+${v.pending}</b>! ${v.playable.length ? 'Đỡ: ' + ways.join(', ') : 'Không có lá đỡ'}`;
+      const chain = v.pendingChain && v.pendingChain.length > 1 ? ` (${v.pendingChain.map((x) => '+' + x).join(' ')})` : '';
+      h = `Bạn bị <b>+${v.pending}</b>${chain}! ${v.playable.length ? 'Đỡ: ' + ways.join(', ') : 'Không có lá đỡ — bấm Nhận'}`;
       btns.push(`<button class="btn danger" id="a-draw">Nhận +${v.pending}</button>`);
       if (v.canChallenge) btns.push('<button class="btn" id="a-chal">Thách thức</button>');
     } else if (v.drawn != null) {
@@ -632,16 +674,19 @@ function renderActions() {
     }
   } else {
     h = `Đang chờ <b>${esc(nameOf(v.turn))}</b>…`;
-    if (v.jumpable.length) h = '<b style="color:var(--accent)">Bạn có lá giống hệt — chen ngang ngay!</b>';
-    if (v.vulnerable && v.vulnerable !== v.you) h = `<b style="color:var(--danger)">${esc(nameOf(v.vulnerable))} chưa báo NoU — BẮT ngay!</b>`;
+    if (v.jumpable.length) h = '<span class="go">Bạn có lá giống hệt — chen ngang ngay!</span>';
+    if (v.vulnerable && v.vulnerable !== v.you) h = `<span class="warn">${esc(nameOf(v.vulnerable))} chưa báo NoU — BẮT ngay!</span>`;
   }
-  const nouHot = mp && v.phase === 'play' && ((cnt === 1 && !mp.safe) || (cnt === 2 && myTurn() && !mp.armed && v.playable.length > 0));
+  if (sel.length && v.phase === 'play') btns.unshift(`<button class="btn primary" id="a-play">Đánh ${sel.length > 1 ? sel.length + ' lá' : 'lá này'}</button>`);
+  if (sel.length > 1) h = `Combo <b>×${sel.length}</b> — chạm lá dẫn, nút Đánh hoặc vuốt lên`;
+  const nouHot = mp && v.phase === 'play' && ((cnt === 1 && !mp.safe) || v.canArm);
   const nouDone = mp && (mp.safe || mp.armed);
   btns.push(`<button class="btn nou-btn ${nouHot ? 'hot' : ''}" id="a-nou" ${nouHot ? '' : 'disabled'} aria-label="Báo NoU">${nouDone ? 'NoU ✓' : 'NoU!'}</button>`);
-  if (v.vulnerable === v.you) h = '<b style="color:var(--danger)">Còn 1 lá — bấm NoU! ngay kẻo bị bắt!</b>';
+  if (v.vulnerable === v.you) h = '<span class="warn">Còn 1 lá — bấm NoU! ngay kẻo bị bắt!</span>';
   hint.innerHTML = h;
   box.innerHTML = btns.join('');
   const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+  on('#a-play', () => attemptPlay(sel));
   on('#a-draw', () => act({ a: 'draw' }));
   on('#a-pass', () => act({ a: 'pass' }));
   on('#a-chal', () => act({ a: 'challenge' }));
@@ -654,6 +699,7 @@ function renderHand() {
   const ok = new Set(v.phase === 'play' && myTurn() ? v.playable : []);
   const jump = new Set(v.phase === 'play' && !myTurn() ? v.jumpable : []);
   const existing = new Map([...hand.children].map((el) => [Number(el.dataset.id), el]));
+  const mateSet = new Set(sel.length ? matesOf(sel[0]) : []);
   const order = [];
   for (const c of sortHand(v.hand)) {
     let slot = existing.get(c.id);
@@ -664,18 +710,19 @@ function renderHand() {
       slot.dataset.id = c.id;
       slot.innerHTML = `<button class="hc">${cardHTML(c)}</button>`;
       bindCard(slot.firstElementChild, c.id);
-      if (lastEv && handRects.size) slot.firstElementChild.classList.add('new');
+      if (handRects.size) { slot.firstElementChild.classList.add('incoming'); newIds.add(c.id); }
     }
     const b = slot.firstElementChild;
-    const state = selected === c.id ? 'sel' : ok.has(c.id) ? 'ok' : jump.has(c.id) ? 'jump' : myTurn() ? 'dim' : '';
-    b.classList.remove('sel', 'ok', 'jump', 'dim');
+    const isSel = sel.includes(c.id);
+    const isMate = !isSel && mateSet.has(c.id);
+    const state = isSel ? 'sel' : isMate ? 'mate' : ok.has(c.id) ? 'ok' : jump.has(c.id) ? 'jump' : myTurn() ? 'dim' : '';
+    b.classList.remove('sel', 'ok', 'jump', 'dim', 'mate');
     if (state) b.classList.add(state);
-    if (state === 'jump' && selected !== c.id) b.classList.add('jump');
     const playable = ok.has(c.id) || jump.has(c.id);
     b.setAttribute('aria-label', `${cardLabel(c)}${playable ? (jump.has(c.id) ? ', chen ngang được' : ', đánh được') : ''}`);
     b.setAttribute('aria-disabled', String(!playable));
     let tip = b.querySelector('.tip');
-    const tipText = selected === c.id ? (quickTap ? '' : 'Chạm để đánh') : jump.has(c.id) ? 'Chen!' : '';
+    const tipText = isSel ? (c.id === sel[0] ? (sel.length > 1 ? `Đánh ×${sel.length}` : 'Chạm để đánh') : 'Bỏ kèm') : isMate ? '+ Kèm' : jump.has(c.id) ? 'Chen!' : '';
     if (tipText && !tip) { tip = document.createElement('span'); tip.className = 'tip'; b.appendChild(tip); }
     if (tip) { if (tipText) tip.textContent = tipText; else tip.remove(); }
     order.push(slot);
@@ -683,21 +730,89 @@ function renderHand() {
   existing.forEach((el) => el.remove());
   order.forEach((s) => hand.appendChild(s));
   layoutHand();
+  flipHand();
+}
+
+// FLIP: lá cũ trượt mượt từ chỗ cũ sang chỗ mới khi tay bài thêm/bớt lá
+function flipHand() {
+  if (!flipPending) return;
+  flipPending = false;
+  if (REDUCED || !handRects.size) return;
+  document.querySelectorAll('#hand .slot').forEach((slot) => {
+    const old = handRects.get(Number(slot.dataset.id));
+    if (!old) return;
+    const b = slot.firstElementChild;
+    const now = b.getBoundingClientRect();
+    const dx = old.left + old.width / 2 - (now.left + now.width / 2);
+    const dy = old.top + old.height / 2 - (now.top + now.height / 2);
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+    slot.animate([{ translate: `${dx}px ${dy}px` }, { translate: '0 0' }], { duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  });
+}
+
+// Đích bay của 1 lá trong tay: tâm thật của lá + góc xoè của khe
+function slotTarget(id) {
+  const slot = $(`#hand .slot[data-id="${id}"]`);
+  if (!slot) return null;
+  const b = slot.firstElementChild;
+  const r = b.getBoundingClientRect();
+  const w = b.offsetWidth;
+  const h = b.offsetHeight;
+  return { el: b, rect: { left: r.left + r.width / 2 - w / 2, top: r.top + r.height / 2 - h / 2, width: w, height: h }, angle: Number(slot.dataset.angle || 0) };
+}
+
+// Lá từ nọc bay vào tay mình: cuộn tới lá mới, lật mặt, xoay đúng góc xoè
+function flyIntoHand(cards) {
+  const deck = $('#deck .card:last-child') || $('#deck');
+  const from = deck.getBoundingClientRect();
+  const hand = $('#hand');
+  const list = cards.slice(0, 10);
+  const first = list.length && $(`#hand .slot[data-id="${list[0].id}"]`);
+  if (first && hand.classList.contains('scroll')) first.scrollIntoView({ block: 'nearest', inline: 'center', behavior: REDUCED ? 'auto' : 'smooth' });
+  setTimeout(() => {
+    list.forEach((c, k) => {
+      const t = slotTarget(c.id);
+      if (!t) return;
+      t.el.classList.add('incoming');
+      flyCard(cardHTML(c), from, t.rect, { delay: k * 120, spin: t.angle, flip: true, lift: 40, duration: 560 }).then(() => {
+        t.el.classList.remove('incoming');
+        newIds.delete(c.id);
+        if (!REDUCED) t.el.animate([{ transform: 'translateY(-8px)' }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
+      });
+    });
+    cards.slice(10).forEach((c) => { const t = slotTarget(c.id); if (t) t.el.classList.remove('incoming'); newIds.delete(c.id); });
+  }, first && hand.classList.contains('scroll') ? 180 : 0);
+}
+
+// Lá mới không đến từ nọc (vd. đổi bài lá 0): hiện dần tại chỗ
+function revealNew(skip) {
+  [...newIds].forEach((id) => {
+    if (skip.has(id)) return;
+    const t = slotTarget(id);
+    newIds.delete(id);
+    if (!t) return;
+    t.el.classList.remove('incoming');
+    if (!REDUCED) t.el.animate([{ opacity: 0, transform: 'translateY(30px) scale(.8)' }, { opacity: 1, transform: 'none' }], { duration: 360, delay: 200, easing: 'ease-out', fill: 'backwards' });
+  });
 }
 
 function layoutHand() {
   const hand = $('#hand');
   const n = hand.children.length;
   if (!n) return;
-  const cw = hand.firstElementChild.firstElementChild.getBoundingClientRect().width || 80;
-  const W = hand.clientWidth - 8;
+  const cw = hand.firstElementChild.firstElementChild.offsetWidth || 80;
+  const W = hand.parentElement.clientWidth - 64;
+  const MIN_VISIBLE = 32; // mỗi lá luôn lộ ít nhất 32px để chạm được
   let ov = n > 1 ? (W - n * cw) / (n - 1) : 0;
-  ov = Math.max(-cw * 0.74, Math.min(-4, ov));
+  ov = Math.max(-(cw - MIN_VISIBLE), Math.min(-4, ov));
   hand.style.setProperty('--overlap', ov + 'px');
-  const step = Math.min(5, 48 / n);
+  const overflow = n * cw + (n - 1) * ov > W;
+  hand.classList.toggle('scroll', overflow);
+  const step = overflow ? 0 : Math.min(4, 30 / n);
   [...hand.children].forEach((slot, i) => {
     const off = i - (n - 1) / 2;
-    slot.style.transform = REDUCED ? '' : `rotate(${off * step}deg) translateY(${Math.abs(off) * Math.abs(off) * step * 0.18}px)`;
+    slot.dataset.angle = REDUCED || !step ? 0 : off * step;
+    slot.style.transform = REDUCED || !step ? '' : `rotate(${off * step}deg) translateY(${Math.abs(off) * Math.abs(off) * step * 0.18}px)`;
   });
 }
 addEventListener('resize', () => { if ($('#hand')) layoutHand(); });
@@ -725,7 +840,7 @@ function bindCard(btn, id) {
     btn.classList.remove('dragging');
     btn.style.transform = '';
     if (cancel) return;
-    if (drag) { if (dy < -70) attemptPlay(id, true); else if (isPlayableId(id)) select(id); }
+    if (drag) { if (dy < -70) attemptPlay(sel.includes(id) ? sel : [id]); else if (isPlayableId(id) && !sel.includes(id)) select([id]); }
     else onTap(id);
   };
   btn.addEventListener('pointerup', (e) => end(e, false));
@@ -735,45 +850,81 @@ function bindCard(btn, id) {
 
 const isPlayableId = (id) => view && view.phase === 'play' && (myTurn() ? view.playable.includes(id) : view.jumpable.includes(id));
 
+// Lá giống hệt có thể đánh kèm lá dẫn
+function matesOf(leadId) {
+  if (!view || !view.rules.multi || view.drawn != null) return [];
+  const lead = view.hand.find((c) => c.id === leadId);
+  if (!lead) return [];
+  return view.hand.filter((c) => c.id !== leadId && c.v === lead.v && (lead.c === 'w' || c.c === lead.c)).map((c) => c.id);
+}
+
+function shakeCard(id) {
+  const b = $(`#hand .slot[data-id="${id}"] .hc`);
+  if (b) { b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake'); }
+}
+
 function onTap(id) {
   sound.unlock();
+  if (sel.includes(id)) {
+    if (id === sel[0]) attemptPlay(sel);
+    else { sel = sel.filter((x) => x !== id); renderHand(); renderActions(); }
+    return;
+  }
+  if (sel.length && matesOf(sel[0]).includes(id)) {
+    sel = [...sel, id];
+    sfx('pop');
+    renderHand();
+    renderActions();
+    return;
+  }
   if (!isPlayableId(id)) {
-    const b = $(`#hand .slot[data-id="${id}"] .hc`);
-    if (b) { b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake'); }
+    shakeCard(id);
     sfx('error');
     if (!myTurn()) toast(`Chưa tới lượt bạn — đang chờ ${nameOf(view.turn)}`);
-    else if (view.pending > 0) toast('Đang bị phạt: chỉ đỡ được bằng +2/+4 hoặc Đảo chiều cùng màu');
+    else if (view.pending > 0) toast('Đang bị phạt: chỉ đỡ bằng +2/+4/+10 hoặc Đảo chiều cùng màu');
     else if (view.drawn != null) toast('Chỉ đánh được lá vừa rút');
     else toast('Lá này không cùng màu hoặc cùng số');
     return;
   }
-  if (quickTap || selected === id || !myTurn()) attemptPlay(id);
-  else select(id);
+  const hasMates = matesOf(id).length > 0;
+  if (!hasMates && (quickTap || !myTurn())) attemptPlay([id]);
+  else select([id]);
 }
 
-function select(id) {
-  if (selected === id) return;
-  selected = id;
+function select(ids) {
+  sel = ids;
   renderHand();
-  const idx = sortHand(view.hand).findIndex((c) => c.id === id);
+  renderActions();
+  const idx = sortHand(view.hand).findIndex((c) => c.id === ids[0]);
   room && room.sendFx({ k: 'hover', idx, on: true });
+  if (matesOf(ids[0]).length) toast('Có lá giống hệt — chạm để đánh kèm');
 }
 
-async function attemptPlay(id) {
-  if (!isPlayableId(id)) { onTap(id); return; }
-  const card = view.hand.find((c) => c.id === id);
-  const a = { a: 'play', cardId: id };
+function clearSel() {
+  if (!sel.length) return;
+  sel = [];
+  renderHand();
+  renderActions();
+  room && room.sendFx({ k: 'hover', on: false });
+}
+
+async function attemptPlay(ids) {
+  ids = Array.isArray(ids) ? ids : [ids];
+  if (!ids.length) return;
+  if (!isPlayableId(ids[0])) { onTap(ids[0]); return; }
+  const card = view.hand.find((c) => c.id === ids[0]);
+  const a = { a: 'play', cardIds: ids };
   if (card.c === 'w') {
-    const c = await pickColor();
+    const c = await pickColor(ids.length);
     if (!c) return;
     a.color = c;
   }
-  if (card.v === '7' && view.rules.sevenZero) {
+  if (card.v === '0' && view.rules.zeroSwap && view.hand.length > ids.length) {
     const t = await pickTarget();
     if (!t) return;
     a.target = t;
   }
-  selected = null;
+  sel = [];
   room && room.sendFx({ k: 'hover', on: false });
   act(a);
 }
@@ -781,9 +932,8 @@ async function attemptPlay(id) {
 // ===================== Hiệu ứng theo sự kiện =====================
 function runEvents(evs) {
   evs.forEach((e, i) => setTimeout(() => animateEvent(e), i * 160));
-  for (const e of evs) { const t = eventText(e); if (t) { logItems.push({ text: t }); announce(t); } }
-  if (logItems.length > 120) logItems.splice(0, logItems.length - 120);
-  refreshLog();
+  const t = evs.map(eventText).filter(Boolean).join('. ');
+  if (t) announce(t);
 }
 
 function rectOfSeat(pid) { const a = anchorOf(pid); return a ? a.getBoundingClientRect() : null; }
@@ -804,7 +954,16 @@ function animateEvent(e) {
         });
       } else if (top) flyCard(cardHTML(e.card), src, top.getBoundingClientRect(), { spin: 360, flip: e.pid !== you });
       sfx('play');
-      if (e.jump) { stamp('CHEN NGANG!', N(e.pid), 'var(--accent)'); sfx('jump'); }
+      if (e.count > 1 && top) {
+        const dst = top.getBoundingClientRect();
+        (e.played || []).slice(0, -1).forEach((c, k) => {
+          const from = e.pid === you ? handRects.get(c.id) || src : src;
+          flyCard(cardHTML(c), from, dst, { spin: 360, flip: e.pid !== you, duration: 520, delay: 90 * (k + 1) });
+        });
+        setTimeout(() => { stamp(`COMBO ×${e.count}`, `${N(e.pid)} đánh ${e.count} lá ${cardLabel(e.card)}`, 'var(--brass)'); sfx('jump'); }, 250);
+        beastReact('roar');
+      }
+      if (e.jump) { stamp('CHEN NGANG!', N(e.pid), 'var(--brass)'); sfx('jump'); }
       if (e.reflect) { stamp('NoU!', `${N(e.pid)} dội ngược +${view.pending || ''}`, 'var(--ok)'); sfx('nou'); }
       if (e.card.c === 'w' && !e.reflect) bubble(e.pid, `Đổi sang ${COLOR_NAME[e.color]}`);
       break;
@@ -815,7 +974,8 @@ function animateEvent(e) {
       if (e.pid === you) { flash(); buzz(60); }
       break;
     case 'reverse':
-      if (!e.reflect) { bubble(e.pid, 'Đảo chiều!'); sfx('reverse'); }
+      if (e.bonus) { setTimeout(() => stamp('ĐÁNH TIẾP!', `${N(e.pid)} đảo chiều ×${e.count} — thêm 1 lượt`, 'var(--ok)'), 700); sfx('reverse'); }
+      else if (!e.reflect) { bubble(e.pid, 'Đảo chiều!'); sfx('reverse'); }
       beastReact('spin');
       break;
     case 'attack':
@@ -824,25 +984,31 @@ function animateEvent(e) {
         shakeSeat(e.target);
         sfx('attack');
         if (e.amount >= 4) beastReact('roar');
-        if (e.target === you) { flash(); buzz([60, 40, 120]); if (e.amount >= 4) stamp(`+${e.amount}`, 'Đỡ hoặc nhận?', 'var(--danger)'); }
+        if (e.target === you) {
+          flash();
+          buzz([60, 40, 120]);
+          const ch = e.chain && e.chain.length > 1 ? e.chain.map((x) => '+' + x).join(' ') + ' = ' : '';
+          stamp(`+${e.amount}`, `${ch}+${e.amount} — đỡ hoặc bấm Nhận`, 'var(--danger)');
+        }
       }, 300);
       break;
     case 'draw': {
       const deck = $('#deck').getBoundingClientRect();
       const n = Math.min(e.count, 8);
       if (e.pid === you && e.cards) {
-        e.cards.slice(0, 8).forEach((c, k) => {
-          const b = $(`#hand .slot[data-id="${c.id}"] .hc`);
-          if (!b) return;
-          b.classList.add('incoming');
-          flyCard(cardHTML(c), deck, b.getBoundingClientRect(), { delay: k * 110, spin: 8, flip: true, lift: 30 }).then(() => b.classList.remove('incoming'));
-        });
+        flyIntoHand(e.cards);
       } else {
         const to = rectOfSeat(e.pid);
         if (to) for (let k = 0; k < n; k++) flyCard(BACK, deck, { left: to.left + to.width / 2 - 20, top: to.top, width: 40, height: 59 }, { delay: k * 80, spin: 20, lift: 30 });
       }
       sfx('draw');
       if (e.penalty) bubble(e.pid, `Nhận ${e.count} lá`);
+      else bubble(e.pid, `Rút ${e.count} lá`);
+      if (e.pid === you) {
+        if (e.penalty) toast(`${e.auto ? 'Hết giờ — ' : ''}Bạn nhận ${e.count} lá phạt${e.chain && e.chain.length ? ` (${e.chain.map((x) => '+' + x).join(' ')})` : ''}`, true);
+        else if (e.auto) toast(`Hết giờ — tự rút ${e.count} lá`, true);
+        else if (e.count > 1) toast(`Rút ${e.count} lá (luật rút tới khi đánh được)`);
+      }
       break;
     }
     case 'pass': bubble(e.pid, 'Bỏ lượt'); break;
@@ -855,19 +1021,36 @@ function animateEvent(e) {
       shakeSeat(e.target);
       sfx('caught');
       beastReact('roar');
-      if (e.target === you) { flash(); buzz([100, 50, 100]); }
+      if (e.target === you) { flash(); buzz([100, 50, 100]); toast('Bạn quên báo NoU khi còn 1 lá — bị bắt, rút 2', true); if (e.cards) flyIntoHand(e.cards); }
       if (e.pid === you) confettiSmall();
       break;
     case 'challenge':
       stamp(e.win ? 'Thách thức đúng!' : 'Thách thức sai!', e.win ? `${N(e.target)} rút 4` : `${N(e.pid)} rút 6`, e.win ? 'var(--ok)' : 'var(--danger)');
       shakeSeat(e.loser);
       sfx(e.win ? 'nou' : 'caught');
+      if (e.loser === you) { toast(`Thách thức ${e.win ? 'bị lật tẩy' : 'sai'} — bạn rút ${e.count} lá`, true); if (e.cards) flyIntoHand(e.cards); }
       break;
-    case 'swap': stamp('ĐỔI BÀI!', `${N(e.pid)} ⇄ ${N(e.target)}`, 'var(--accent)'); sfx('reverse'); break;
-    case 'rotate': stamp('CHUYỀN BÀI!', 'Cả bàn đổi tay', 'var(--accent)'); sfx('reverse'); break;
-    case 'reshuffle': toast('Xáo lại nọc bài'); break;
+    case 'reshuffle': {
+      const from = $('#discard').getBoundingClientRect();
+      const to = $('#deck').getBoundingClientRect();
+      for (let k = 0; k < 6; k++) flyCard(BACK, from, to, { delay: k * 70, spin: 180, lift: 40, duration: 450 });
+      stamp('XÁO BÀI!', `Nọc hết — xáo lại ${e.count || ''} lá đã đánh`, 'var(--brass)');
+      sfx('reverse');
+      break;
+    }
     case 'win': beastReact('cheer'); break;
-    case 'start': stamp('Bắt đầu!', `${N(e.pid)} đi trước`, 'var(--accent)'); break;
+    case 'swap': {
+      stamp('ĐỔI BÀI!', `${N(e.pid)} ⇄ ${N(e.target)}`, 'var(--brass)');
+      sfx('reverse');
+      const a = rectOfSeat(e.pid);
+      const b = rectOfSeat(e.target);
+      const sz = (r) => r && { left: r.left + r.width / 2 - 20, top: r.top, width: 40, height: 59 };
+      for (let k = 0; k < 4; k++) { flyCard(BACK, a, sz(b), { delay: k * 70, spin: 30, lift: 50 }); flyCard(BACK, b, sz(a), { delay: k * 70, spin: -30, lift: 50 }); }
+      shakeSeat(e.pid); shakeSeat(e.target);
+      if (e.target === you) toast(`${nameOf(e.pid)} đổi bài với bạn — giờ bạn có ${e.counts ? e.counts[1] : view.hand.length} lá`, true);
+      break;
+    }
+    case 'start': stamp('Bắt đầu!', `${N(e.pid)} đi trước`, 'var(--brass)'); break;
     default: break;
   }
 }
@@ -890,18 +1073,17 @@ function confettiSmall() {
 function eventText(e) {
   switch (e.type) {
     case 'start': return `Ván mới — ${N(e.pid)} đi trước`;
-    case 'play': return `${N(e.pid)} ${e.jump ? 'chen ngang, ' : ''}đánh ${cardLabel(e.card)}${e.card.c === 'w' ? ` → ${COLOR_NAME[e.color]}` : ''}${e.reflect ? ' — NoU! dội ngược' : ''}`;
+    case 'play': return `${N(e.pid)} ${e.jump ? 'chen ngang, ' : ''}đánh ${e.count > 1 ? e.count + ' lá ' : ''}${cardLabel(e.card)}${e.card.c === 'w' ? ` → ${COLOR_NAME[e.color]}` : ''}${e.reflect ? ' — NoU! dội ngược' : ''}`;
     case 'draw': return e.penalty ? `${N(e.pid)} nhận ${e.count} lá phạt` : `${N(e.pid)} rút ${e.count} lá`;
     case 'skip': return `${N(e.pid)} mất lượt`;
-    case 'reverse': return e.reflect ? '' : 'Đảo chiều vòng chơi';
+    case 'reverse': return e.reflect ? '' : e.bonus ? `${N(e.pid)} đánh ${e.count} lá Đảo chiều — được đánh tiếp` : 'Đảo chiều vòng chơi';
     case 'attack': return `${N(e.target)} đang bị +${e.amount}`;
     case 'pass': return `${N(e.pid)} bỏ lượt`;
     case 'nou': return e.armed ? `${N(e.pid)} sẵn sàng NoU!` : `${N(e.pid)} hô NoU!`;
     case 'caught': return `${N(e.pid)} bắt ${N(e.target)} quên báo NoU — rút 2`;
     case 'challenge': return e.win ? `${N(e.pid)} thách thức đúng — ${N(e.target)} rút 4` : `${N(e.pid)} thách thức sai — rút 6`;
-    case 'swap': return `${N(e.pid)} đổi bài với ${N(e.target)}`;
-    case 'rotate': return 'Cả bàn chuyền bài';
-    case 'reshuffle': return 'Xáo lại nọc bài';
+    case 'reshuffle': return 'Hết nọc — xáo lại bài đã đánh';
+    case 'swap': return `${N(e.pid)} đánh lá 0, đổi bài với ${N(e.target)}`;
     case 'win': return `${N(e.pid)} thắng ván (+${e.points} điểm)`;
     default: return '';
   }
@@ -928,8 +1110,7 @@ function onFx(f) {
       break;
     case 'chat':
       if ($('.game')) bubble(f.from, f.text);
-      logItems.push({ text: `${N(f.from)}: ${f.text}`, chat: true });
-      refreshLog();
+      announce(`${N(f.from)}: ${f.text}`);
       sfx('pop');
       break;
     case 'hover':
@@ -956,7 +1137,7 @@ function openEmojiPop(anchor, targetPid) {
   pop.setAttribute('role', 'dialog');
   pop.innerHTML = `<div class="ttl">${target ? `Ném vào ${esc(target.name)}` : 'Thả cảm xúc'}</div>
     <div class="emojis">${EMOJIS.map((e) => `<button data-e="${e}" aria-label="${e}">${e}</button>`).join('')}</div>
-    ${target ? `<button class="btn" id="poke" ${view.turn === targetPid ? '' : 'disabled'}>👉 Giục ${esc(target.name)}</button>` : ''}`;
+    ${target ? `<button class="btn" id="poke" ${view.turn === targetPid ? '' : 'disabled'}>${icon('hand_pointing')} Giục ${esc(target.name)}</button>` : ''}`;
   document.body.appendChild(pop);
   const r = anchor.getBoundingClientRect();
   const left = Math.min(innerWidth - 246, Math.max(10, r.left + r.width / 2 - 118));
@@ -980,7 +1161,7 @@ function openEmojiPop(anchor, targetPid) {
 
 function openChat() {
   const o = overlay(`<h2>Chat nhanh</h2><div class="quick">${QUICK.map((q) => `<button data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
-    <form id="chatf" class="row" style="margin-top:12px"><input class="input" id="chati" maxlength="60" placeholder="Tự gõ…" autocomplete="off"><button class="btn primary" style="flex:0 0 auto">Gửi</button></form>`);
+    <form id="chatf" class="row" style="margin-top:12px"><input class="input grow" id="chati" maxlength="60" placeholder="Tự gõ…" autocomplete="off"><button class="btn primary">Gửi</button></form>`);
   const send = (text) => {
     text = text.trim();
     if (!text || !cool('chat', 800)) return;
@@ -991,45 +1172,53 @@ function openChat() {
   $('#chatf', o).addEventListener('submit', (e) => { e.preventDefault(); send($('#chati', o).value); });
 }
 
-function openLog() {
-  closeOverlay();
-  const p = document.createElement('aside');
-  p.className = 'log';
-  p.setAttribute('aria-label', 'Nhật ký ván');
-  p.innerHTML = '<div class="row" style="margin-bottom:10px"><h2 style="margin:0;font-size:18px">Nhật ký ván</h2><button class="btn icon ghost" id="logx" aria-label="Đóng" style="flex:0 0 auto">✕</button></div><ol id="logl"></ol>';
-  document.body.appendChild(p);
-  $('#logx').onclick = () => p.remove();
-  refreshLog();
-}
-function refreshLog() {
-  const l = $('#logl');
-  if (!l) return;
-  l.innerHTML = logItems.slice().reverse().map((x) => `<li class="${x.chat ? 'chat' : ''}">${esc(x.text)}</li>`).join('');
-}
-
 // ===================== Kết thúc ván =====================
 function showResult() {
   const v = view;
   if (!v || v.phase !== 'over') return;
   const w = playerOf(v.winner);
   const iWon = v.winner === v.you;
-  sfx(iWon ? 'win' : 'lose');
+  music.play(iWon ? 'win' : 'lose', arenaOf(v));
   if (iWon) confetti();
-  const rows = v.players.slice().sort((a, b) => (v.scores[b.id] || 0) - (v.scores[a.id] || 0)).map((p) => `<tr>
-    <td>${esc(p.avatar)} ${esc(p.name)}${p.id === v.you ? ' (bạn)' : ''}</td>
-    <td><div class="left-cards">${(p.hand || []).map(cardHTML).join('') || (p.id === v.winner ? '<b style="color:var(--ok)">Hết bài</b>' : '')}</div></td>
-    <td class="num"><b>${v.scores[p.id] || 0}</b></td></tr>`).join('');
-  const o = overlay(`<div class="result"><div class="big-ava" aria-hidden="true">${esc(w ? w.avatar : '')}</div>
-    <h2>${iWon ? 'Bạn thắng!' : `${esc(w ? w.name : '')} thắng!`}</h2>
-    <p style="text-align:center;margin:0;color:var(--text-dim)">+${v.roundPoints} điểm từ bài còn lại của mọi người</p>
-    <table><thead><tr><th>Người chơi</th><th>Bài còn lại</th><th class="num">Tổng</th></tr></thead><tbody>${rows}</tbody></table>
-    <div class="stack">${v.isHost ? '<button class="btn primary big" id="again">Chơi ván mới</button><button class="btn" id="lobby">Về sảnh</button>' : '<p style="text-align:center;color:var(--text-dim)">Chờ chủ phòng mở ván mới…</p>'}
-    <button class="btn ghost" id="quit">${v.isHost ? 'Đóng phòng' : 'Rời phòng'}</button></div></div>`, { dismiss: false });
+  const MAX = 10;
+  const ranked = v.players.slice().sort((a, b) => (v.scores[b.id] || 0) - (v.scores[a.id] || 0) || (a.id === v.winner ? -1 : b.id === v.winner ? 1 : 0));
+  const rows = ranked.map((p, i) => {
+    const hand = p.hand || [];
+    const left = hand.reduce((t, c) => t + cardPoints(c), 0);
+    const mini = hand.length
+      ? hand.slice(0, MAX).map(cardHTML).join('') + (hand.length > MAX ? `<span class="more">+${hand.length - MAX}</span>` : '')
+      : `<span class="done">${p.id === v.winner ? 'Hết bài' : '—'}</span>`;
+    return `<li class="${p.id === v.winner ? 'win' : ''}">
+      <span class="pos">${i + 1}</span>${chip(p, 'sm')}
+      <div class="who"><b>${esc(p.name)}${p.id === v.you ? ' (bạn)' : ''}</b><div class="mini-hand" aria-label="${hand.length} lá còn lại">${mini}</div></div>
+      <div class="pts"><b>${v.scores[p.id] || 0}</b><small>${p.id === v.winner ? `+${v.roundPoints} ván này` : `${hand.length} lá · ${left}đ`}</small></div></li>`;
+  }).join('');
+  const o = overlay(`<div class="res-hero">
+      <div class="res-beast" aria-hidden="true">${beastSVG(arenaOf(v))}</div>
+      <span class="crown">${icon('crown')}</span>${chip(w, 'xl')}
+      <h2>${iWon ? 'Bạn thắng!' : `${esc(w ? w.name : '')} thắng!`}</h2>
+      <p>Nhận <b>+${v.roundPoints} điểm</b> từ bài còn lại của mọi người</p></div>
+    <ol class="rank" aria-label="Bảng điểm">${rows}</ol>
+    <div class="res-actions">
+      ${v.isHost ? `<button class="btn primary big wide" id="again">${icon('play')} Chơi ván mới</button><button class="btn" id="lobby">${icon('users')} Về sảnh</button>` : '<p>Chờ chủ phòng mở ván mới…</p>'}
+      <button class="btn" id="mus" aria-pressed="${music.on}">${icon(music.on ? 'music_notes' : 'speaker_slash')} ${music.on ? 'Tắt nhạc' : 'Bật nhạc'}</button>
+      <button class="btn ghost ${v.isHost ? 'wide' : ''}" id="quit">${icon('sign_out')} ${v.isHost ? 'Đóng phòng' : 'Rời phòng'}</button>
+    </div>`, { dismiss: false });
+  o.firstElementChild.classList.add('result-sheet');
+  o.firstElementChild.setAttribute('aria-label', 'Kết quả ván');
+  if (!v.isHost) $('#quit', o).classList.add('wide');
+  $('#mus', o).onclick = (e) => {
+    const on = music.toggle();
+    const b = e.currentTarget;
+    b.innerHTML = `${icon(on ? 'music_notes' : 'speaker_slash')} ${on ? 'Tắt nhạc' : 'Bật nhạc'}`;
+    b.setAttribute('aria-pressed', String(on));
+    if (on) music.play(iWon ? 'win' : 'lose', arenaOf(v));
+  };
   const ag = $('#again', o);
-  if (ag) ag.onclick = () => { o.remove(); room.nextRound(); };
+  if (ag) ag.onclick = () => { music.stop(); o.remove(); room.nextRound(); };
   const lb = $('#lobby', o);
-  if (lb) lb.onclick = () => { o.remove(); room.toLobby(); };
-  $('#quit', o).onclick = () => { o.remove(); leaveRoom(); };
+  if (lb) lb.onclick = () => { music.stop(); o.remove(); room.toLobby(); };
+  $('#quit', o).onclick = () => { music.stop(); o.remove(); leaveRoom(); };
 }
 
 // ===================== Đồng hồ lượt =====================
@@ -1054,7 +1243,7 @@ requestAnimationFrame(frame);
 // ===================== Phím tắt =====================
 document.addEventListener('keydown', (e) => {
   if (!view || view.phase !== 'play' || e.target.closest('input, textarea, select') || e.metaKey || e.ctrlKey) return;
-  if (e.key === 'Escape') { closeOverlay(); if (selected != null) { selected = null; renderHand(); room.sendFx({ k: 'hover', on: false }); } return; }
+  if (e.key === 'Escape') { closeOverlay(); clearSel(); return; }
   if (document.querySelector('.overlay')) return;
   const k = e.key.toLowerCase();
   if (k === 'd' && canDraw()) act({ a: 'draw' });

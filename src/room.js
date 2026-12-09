@@ -3,7 +3,7 @@ import * as E from './engine.js';
 import { botDecide, botJumpCard } from './bot.js';
 
 const BOT_NAMES = ['Bé Mèo', 'Chú Gấu', 'Cáo Nhỏ', 'Thỏ Ngọc', 'Cú Mèo', 'Sóc Nâu', 'Rùa Già'];
-const BOT_AVATARS = ['🐱', '🐻', '🦊', '🐰', '🦉', '🐿️', '🐢'];
+const BOT_AVATARS = ['c3', 'c7', 'c1', 'c9', 'c5', 'c11', 'c2'];
 const MAX_SEATS = 8;
 
 export class HostRoom {
@@ -61,7 +61,7 @@ export class HostRoom {
     let seat = this.seatByConn(conn);
     if (msg.t === 'hello') {
       const name = String(msg.name || 'Khách').slice(0, 16);
-      const avatar = String(msg.avatar || '🙂').slice(0, 8);
+      const avatar = /^c\d{1,2}$/.test(String(msg.avatar)) ? String(msg.avatar) : 'c0';
       let s = msg.token && this.seats.find((x) => x.token === msg.token && !x.bot);
       if (s) {
         if (s.conn && s.conn !== conn) this.t.drop && this.t.drop(s.conn);

@@ -2,15 +2,19 @@
 
 export const COLORS = ['r', 'y', 'g', 'b'];
 export const COLOR_NAME = { r: 'Đỏ', y: 'Vàng', g: 'Xanh lá', b: 'Xanh dương', w: 'Đổi màu' };
-export const VALUE_NAME = { skip: 'Cấm lượt', rev: 'Đảo chiều', d2: '+2', wild: 'Đổi màu', d4: '+4' };
+export const VALUE_NAME = { skip: 'Cấm lượt', rev: 'Đảo chiều', d2: '+2', wild: 'Đổi màu', d4: '+4', d10: '+10' };
+export const DRAW_AMOUNT = { d2: 2, d4: 4, d10: 10 };
 
 export const DEFAULT_RULES = {
-  stack: true,       // cộng dồn +2/+4
+  stack: true,       // cộng dồn +2/+4/+10
+  multi: true,       // đánh nhiều lá giống hệt cùng lúc; 2+ lá Đảo chiều = được đánh tiếp
+  plus10: true,      // thêm lá +10 (2 lá mỗi bộ)
+  decks: 0,          // số bộ bài; 0 = tự động (1 bộ tới 4 người, 2 bộ từ 5 người)
   reflect: true,     // "NoU!": đánh Đảo chiều cùng màu để dội ngược lượt phạt
   jumpIn: true,      // chen ngang khi có lá giống hệt lá trên bàn
-  sevenZero: false,  // 7 = đổi bài với 1 người, 0 = cả bàn chuyền bài
   challenge: true,   // được thách thức lá +4
   drawUntil: false,  // rút tới khi đánh được
+  zeroSwap: true,    // đánh lá 0: đổi cả tay bài với 1 người tự chọn
   turnSeconds: 25,   // 0 = không giới hạn
   handSize: 7,
   arena: 'forest',   // sân đấu (chỉ ảnh hưởng giao diện)
@@ -37,9 +41,19 @@ export function shuffle(arr, rng = Math.random) {
   return arr;
 }
 
-export function buildDeck() {
+export function deckCount(rules, players) {
+  const d = Number(rules.decks) || 0;
+  return d > 0 ? Math.min(3, d) : players > 4 ? 2 : 1;
+}
+
+export function buildDeck(decks = 1, plus10 = false) {
   const deck = [];
   let id = 0;
+  for (let k = 0; k < decks; k++) id = addOneDeck(deck, id, plus10);
+  return deck;
+}
+
+function addOneDeck(deck, id, plus10) {
   for (const c of COLORS) {
     deck.push({ id: id++, c, v: '0' });
     for (const v of ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'skip', 'rev', 'd2']) {
@@ -49,7 +63,13 @@ export function buildDeck() {
   }
   for (let i = 0; i < 4; i++) deck.push({ id: id++, c: 'w', v: 'wild' });
   for (let i = 0; i < 4; i++) deck.push({ id: id++, c: 'w', v: 'd4' });
-  return deck;
+  if (plus10) for (let i = 0; i < 2; i++) deck.push({ id: id++, c: 'w', v: 'd10' });
+  return id;
+}
+
+// Hai lá "giống hệt": cùng giá trị; lá màu thì phải cùng màu, lá đen (Đổi màu/+4/+10) chỉ cần cùng loại
+export function sameKind(a, b) {
+  return a.v === b.v && (a.c === 'w' || a.c === b.c);
 }
 
 export function cardPoints(card) {
@@ -69,7 +89,7 @@ const isNumber = (card) => /^\d$/.test(card.v);
 export function createGame(players, rules = {}, { rng = Math.random, scores = {}, now = Date.now } = {}) {
   if (players.length < 2 || players.length > 8) throw new Error('Cần 2–8 người chơi');
   const r = { ...DEFAULT_RULES, ...rules };
-  const deck = shuffle(buildDeck(), rng);
+  const deck = shuffle(buildDeck(deckCount(r, players.length), r.plus10), rng);
   const state = {
     rules: r,
     players: players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, bot: !!p.bot, hand: [], armed: false, safe: false })),
@@ -80,6 +100,7 @@ export function createGame(players, rules = {}, { rng = Math.random, scores = {}
     color: null,
     pending: 0,
     pendingKind: null,
+    pendingChain: [],
     lastD4: null,
     drawn: null,
     vulnerable: null,
@@ -135,7 +156,7 @@ function refill(s) {
   const t = s.discard.pop();
   s.deck = shuffle(s.discard, s._rng || Math.random);
   s.discard = [t];
-  emit(s, { type: 'reshuffle' });
+  emit(s, { type: 'reshuffle', count: s.deck.length });
 }
 
 function drawCards(s, p, n) {
@@ -167,7 +188,7 @@ export function isPlayable(s, pid, card) {
   if (s.drawn != null && card.id !== s.drawn) return false;
   if (s.pending > 0) {
     if (s.rules.stack && card.v === 'd2' && s.pendingKind === 'd2') return true;
-    if (s.rules.stack && card.v === 'd4') return true;
+    if (s.rules.stack && (card.v === 'd4' || card.v === 'd10')) return true;
     if (s.rules.reflect && card.v === 'rev' && card.c === s.color) return true;
     return false;
   }
@@ -195,31 +216,54 @@ export function playableIds(s, pid) {
 
 function fail(msg) { return { ok: false, error: msg }; }
 
-export function play(s, pid, cardId, opts = {}) {
+// Kiểm tra 1 nhóm lá đánh cùng lúc
+export function canPlayGroup(s, pid, ids) {
+  const p = playerOf(s, pid);
+  if (!p || !ids.length) return false;
+  if (new Set(ids).size !== ids.length) return false;
+  const cards = ids.map((id) => p.hand.find((c) => c.id === id));
+  if (cards.some((c) => !c)) return false;
+  if (!isPlayable(s, pid, cards[0])) return false;
+  if (cards.length === 1) return true;
+  if (!s.rules.multi || s.drawn != null) return false;
+  return cards.every((c) => sameKind(c, cards[0]));
+}
+
+// Các lá có thể đánh kèm với lá dẫn
+export function groupMates(s, pid, leadId) {
+  const p = playerOf(s, pid);
+  const lead = p && p.hand.find((c) => c.id === leadId);
+  if (!lead || !s.rules.multi || s.drawn != null) return [];
+  return p.hand.filter((c) => c.id !== leadId && sameKind(c, lead)).map((c) => c.id);
+}
+
+export function play(s, pid, cardIds, opts = {}) {
+  const ids = Array.isArray(cardIds) ? cardIds : [cardIds];
   const p = playerOf(s, pid);
   if (!p) return fail('Không có người chơi');
-  const card = p.hand.find((c) => c.id === cardId);
-  if (!card) return fail('Không có lá này');
-  if (!isPlayable(s, pid, card)) return fail('Lá này chưa đánh được');
+  if (!canPlayGroup(s, pid, ids)) return fail(ids.length > 1 ? 'Các lá này không đánh cùng lúc được' : 'Lá này chưa đánh được');
+  const cards = ids.map((id) => p.hand.find((c) => c.id === id));
+  const card = cards[0];
+  const k = cards.length;
   if (card.c === 'w' && !COLORS.includes(opts.color)) return fail('Chọn màu');
   const jump = current(s).id !== pid;
   const reflect = s.pending > 0 && card.v === 'rev';
   const prevColor = s.color;
 
-  if (card.v === 'd4') {
+  if (card.v === 'd4' && k === 1) {
     s.lastD4 = { by: pid, hadMatch: p.hand.some((c) => c.id !== card.id && c.c === prevColor) };
   } else {
     s.lastD4 = null;
   }
 
-  p.hand = p.hand.filter((c) => c.id !== cardId);
-  s.discard.push(card);
+  p.hand = p.hand.filter((c) => !ids.includes(c.id));
+  for (const c of cards) s.discard.push(c);
   clearVulnerableIfOther(s, pid);
   if (jump) s.turn = idxOf(s, pid);
   s.drawn = null;
   s.color = card.c === 'w' ? opts.color : card.c;
   s.seq++;
-  emit(s, { type: 'play', pid, card, jump, reflect, color: s.color });
+  emit(s, { type: 'play', pid, card, played: cards, count: k, jump, reflect, color: s.color });
 
   // NoU: còn 1 lá
   if (p.hand.length === 1) {
@@ -236,43 +280,51 @@ export function play(s, pid, cardId, opts = {}) {
   const n = s.players.length;
   switch (card.v) {
     case 'skip': {
-      const victim = s.players[mod(s.turn + s.dir, n)];
-      emit(s, { type: 'skip', pid: victim.id });
-      advance(s, 2);
+      for (let i = 1; i <= k; i++) {
+        const victim = s.players[mod(s.turn + s.dir * i, n)];
+        if (victim.id !== pid) emit(s, { type: 'skip', pid: victim.id });
+      }
+      advance(s, 1 + k);
       break;
     }
     case 'rev': {
-      s.dir *= -1;
-      emit(s, { type: 'reverse', pid, dir: s.dir, reflect });
-      if (reflect) advance(s, 1);
-      else advance(s, n === 2 ? 2 : 1);
+      if (reflect) {
+        s.dir *= -1;
+        emit(s, { type: 'reverse', pid, dir: s.dir, reflect: true });
+        advance(s, 1);
+      } else if (k >= 2) {
+        if (k % 2 === 1) s.dir *= -1;
+        emit(s, { type: 'reverse', pid, dir: s.dir, bonus: true, count: k });
+        // đánh 2+ lá Đảo chiều: được đánh tiếp
+        s.turnStartedAt = s._now ? s._now() : Date.now();
+      } else {
+        s.dir *= -1;
+        emit(s, { type: 'reverse', pid, dir: s.dir });
+        advance(s, n === 2 ? 2 : 1);
+      }
       break;
     }
     case 'd2':
-    case 'd4': {
-      s.pending += card.v === 'd2' ? 2 : 4;
+    case 'd4':
+    case 'd10': {
+      s.pending += DRAW_AMOUNT[card.v] * k;
       s.pendingKind = card.v;
+      for (let i = 0; i < k; i++) s.pendingChain.push(DRAW_AMOUNT[card.v]);
       advance(s, 1);
-      emit(s, { type: 'attack', pid, target: current(s).id, amount: s.pending });
+      emit(s, { type: 'attack', pid, target: current(s).id, amount: s.pending, chain: s.pendingChain.slice() });
       if (!s.rules.stack && !s.rules.reflect && !canChallenge(s, current(s).id)) {
-        // không có cách đỡ: rút luôn
         takePending(s, current(s));
       }
       break;
     }
-    case '7':
     case '0': {
-      if (s.rules.sevenZero && card.v === '7') {
-        const target = playerOf(s, opts.target);
-        const tgt = target && target.id !== pid ? target : s.players.filter((x) => x.id !== pid).sort((a, b) => a.hand.length - b.hand.length)[0];
+      if (s.rules.zeroSwap) {
+        const t = playerOf(s, opts.target);
+        const tgt = t && t.id !== pid ? t : s.players.filter((x) => x.id !== pid).sort((a, b) => a.hand.length - b.hand.length)[0];
         [p.hand, tgt.hand] = [tgt.hand, p.hand];
-        emit(s, { type: 'swap', pid, target: tgt.id });
-        normalizeNoU(s);
-      } else if (s.rules.sevenZero && card.v === '0') {
-        const hands = s.players.map((x) => x.hand);
-        s.players.forEach((x, i) => { x.hand = hands[mod(i - s.dir, n)]; });
-        emit(s, { type: 'rotate', pid, dir: s.dir });
-        normalizeNoU(s);
+        s.vulnerable = null;
+        for (const x of [p, tgt]) { x.safe = x.hand.length === 1; x.armed = false; }
+        emit(s, { type: 'swap', pid, target: tgt.id, counts: [p.hand.length, tgt.hand.length] });
       }
       advance(s, 1);
       break;
@@ -283,18 +335,15 @@ export function play(s, pid, cardId, opts = {}) {
   return { ok: true };
 }
 
-function normalizeNoU(s) {
-  s.vulnerable = null;
-  for (const x of s.players) { x.safe = x.hand.length === 1; x.armed = false; }
-}
-
 function takePending(s, p) {
   const amount = s.pending;
+  const chain = s.pendingChain.slice();
   const got = drawCards(s, p, amount);
   s.pending = 0;
   s.pendingKind = null;
+  s.pendingChain = [];
   s.lastD4 = null;
-  emit(s, { type: 'draw', pid: p.id, count: got.length, cards: got, penalty: true });
+  emit(s, { type: 'draw', pid: p.id, count: got.length, cards: got, penalty: true, chain, auto: !!s.autoFlag });
   advance(s, 1);
 }
 
@@ -312,7 +361,7 @@ export function draw(s, pid) {
     got.push(c);
     if (isPlayable(s, pid, c) || !s.rules.drawUntil) break;
   }
-  emit(s, { type: 'draw', pid, count: got.length, cards: got });
+  emit(s, { type: 'draw', pid, count: got.length, cards: got, auto: !!s.autoFlag });
   const last = got[got.length - 1];
   if (last && isPlayable(s, pid, last)) s.drawn = last.id;
   else advance(s, 1);
@@ -338,13 +387,21 @@ export function callNoU(s, pid) {
     emit(s, { type: 'nou', pid });
     return { ok: true };
   }
-  if (p.hand.length === 2 && current(s).id === pid && !p.armed) {
+  if (p.hand.length >= 2 && current(s).id === pid && !p.armed && canReachOne(s, p)) {
     p.armed = true;
     s.seq++;
     emit(s, { type: 'nou', pid, armed: true });
     return { ok: true };
   }
   return fail('Chưa cần báo');
+}
+
+// Có cách đánh nào để còn đúng 1 lá không (để cho phép báo NoU sớm)
+function canReachOne(s, p) {
+  const ok = p.hand.filter((c) => isPlayable(s, p.id, c));
+  if (p.hand.length === 2) return ok.length > 0;
+  if (!s.rules.multi || s.drawn != null) return false;
+  return ok.some((c) => 1 + p.hand.filter((x) => x.id !== c.id && sameKind(x, c)).length === p.hand.length - 1);
 }
 
 export function catchNoU(s, pid, targetId) {
@@ -366,6 +423,7 @@ export function challenge(s, pid) {
   s.seq++;
   s.pending = 0;
   s.pendingKind = null;
+  s.pendingChain = [];
   s.lastD4 = null;
   if (guilty) {
     const got = drawCards(s, off, 4);
@@ -383,9 +441,11 @@ export function challenge(s, pid) {
 export function autoAct(s) {
   if (s.phase !== 'play') return;
   const p = current(s);
+  s.autoFlag = true;
   if (s.drawn != null) { pass(s, p.id); return; }
   draw(s, p.id);
   if (s.phase === 'play' && current(s).id === p.id && s.drawn != null) pass(s, p.id);
+  s.autoFlag = false;
 }
 
 function endRound(s, pid) {
@@ -401,7 +461,7 @@ function endRound(s, pid) {
 
 export function applyAction(s, pid, a) {
   switch (a && a.a) {
-    case 'play': return play(s, pid, a.cardId, { color: a.color, target: a.target });
+    case 'play': return play(s, pid, a.cardIds || a.cardId, { color: a.color, target: a.target });
     case 'draw': return draw(s, pid);
     case 'pass': return pass(s, pid);
     case 'nou': return callNoU(s, pid);
@@ -429,9 +489,11 @@ export function viewFor(s, pid, now = Date.now()) {
     color: s.color,
     pending: s.pending,
     pendingKind: s.pendingKind,
+    pendingChain: s.pendingChain,
     drawn: current(s).id === pid ? s.drawn : null,
     vulnerable: s.vulnerable,
     canChallenge: canChallenge(s, pid),
+    canArm: !!(me && s.phase === 'play' && current(s).id === pid && !me.armed && me.hand.length >= 2 && canReachOne(s, me)),
     winner: s.winner,
     roundPoints: s.roundPoints,
     scores: s.scores,

@@ -1,5 +1,5 @@
 // Bot đơn giản: chỉ dùng bài trên tay mình + số lá của người khác (không nhìn trộm).
-import { COLORS, current, isPlayable, canChallenge, canJumpIn } from './engine.js';
+import { COLORS, current, isPlayable, canChallenge, canJumpIn, groupMates } from './engine.js';
 
 function bestColor(hand) {
   const cnt = { r: 0, y: 0, g: 0, b: 0 };
@@ -9,7 +9,7 @@ function bestColor(hand) {
 
 const rank = (c, threat) => {
   // điểm thấp hơn = ưu tiên đánh trước
-  if (c.v === 'd4') return threat ? 1 : 9;
+  if (c.v === 'd4' || c.v === 'd10') return threat ? 1 : 9;
   if (c.c === 'w') return threat ? 6 : 8;
   if (c.v === 'd2' || c.v === 'skip') return threat ? 0 : 4;
   if (c.v === 'rev') return 3;
@@ -43,8 +43,12 @@ export function botDecide(s, pid, rng = Math.random) {
 
 function withChoices(s, me, card) {
   const act = { a: 'play', cardId: card.id };
-  if (card.c === 'w') act.color = bestColor(me.hand.filter((c) => c.id !== card.id));
-  if (card.v === '7' && s.rules.sevenZero) {
+  // đánh kèm mọi lá giống hệt (trừ khi đang phản đòn bằng Đảo chiều — 1 lá là đủ)
+  const mates = s.pending > 0 && card.v === 'rev' ? [] : groupMates(s, me.id, card.id);
+  if (mates.length) act.cardIds = [card.id, ...mates];
+  const used = new Set(act.cardIds || [card.id]);
+  if (card.c === 'w') act.color = bestColor(me.hand.filter((c) => !used.has(c.id)));
+  if (card.v === '0' && s.rules.zeroSwap) {
     const others = s.players.filter((p) => p.id !== me.id).sort((a, b) => a.hand.length - b.hand.length);
     act.target = others[0].id;
   }
