@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as E from '../src/engine.js';
+import { botDecide, botJumpCard } from '../src/bot.js';
+
+const P = (n) => Array.from({ length: n }, (_, i) => ({ id: 'p' + i, name: 'P' + i }));
+const total = (s) => s.deck.length + s.discard.length + s.players.reduce((a, p) => a + p.hand.length, 0);
+let fakeId = 1000;
+const C = (c, v) => ({ id: fakeId++, c, v });
+
+function setup(n = 3, rules = {}) {
+  const s = E.createGame(P(n), rules, { rng: E.mulberry32(7) });
+  s.turn = 0;
+  return s;
+}
+function force(s, topCard, hands) {
+  s.discard.push(topCard);
+  s.color = topCard.c === 'w' ? s.color : topCard.c;
+  hands.forEach((h, i) => { if (h) s.players[i].hand = h; });
+}
+
+test('bộ bài 108 lá, chia 7 lá, lá mở là lá số', () => {
+  assert.equal(E.buildDeck().length, 108);
+  const s = E.createGame(P(4), {}, { rng: E.mulberry32(1) });
+  for (const p of s.players) assert.equal(p.hand.length, 7);
+  assert.match(E.top(s).v, /^\d$/);
+  assert.equal(total(s), 108);
+});
+
+test('luật đánh cơ bản: cùng màu / cùng số / đổi màu', () => {
+  const s = setup();
+  const a = C('r', '5'), b = C('b', '5'), c = C('g', '3'), w = C('w', 'wild');
+  force(s, C('r', '9'), [[a, b, c, w]]);
+  assert.ok(E.isPlayable(s, 'p0', a));
+  assert.ok(!E.isPlayable(s, 'p0', b));
+  assert.ok(E.isPlayable(s, 'p0', w));
+  assert.equal(E.play(s, 'p0', w.id, {}).ok, false, 'đổi màu bắt buộc chọn màu');
+  assert.ok(E.play(s, 'p0', w.id, { color: 'g' }).ok);
+  assert.equal(s.color, 'g');
+  assert.equal(E.current(s).id, 'p1');
+});
+
+test('cấm lượt và đảo chiều (2 người = cấm lượt)', () => {
+  const s = setup(3);
+  const sk = C('r', 'skip');
+  force(s, C('r', '1'), [[sk, C('y', '1')]]);
+  E.play(s, 'p0', sk.id);
+  assert.equal(E.current(s).id, 'p2');
+  const s2 = setup(2);
+  const rv = C('r', 'rev');
+  force(s2, C('r', '1'), [[rv, C('y', '1')]]);
+  E.play(s2, 'p0', rv.id);
+  assert.equal(E.current(s2).id, 'p0');
+});
+
+test('cộng dồn +2 rồi +4, người cuối rút tổng', () => {
+  const s = setup(3);
+  const a = C('r', 'd2'), b = C('b', 'd2'), d4 = C('w', 'd4');
+  force(s, C('r', '1'), [[a, C('y', '1')], [b, C('y', '2')], [d4, C('y', '3')]]);
+  E.play(s, 'p0', a.id);
+  assert.equal(s.pending, 2);
+  assert.ok(E.play(s, 'p1', b.id).ok);
+  assert.ok(E.play(s, 'p2', d4.id, { color: 'g' }).ok);
+  assert.equal(s.pending, 8);
+  const before = s.players[0].hand.length;
+  E.draw(s, 'p0');
+  assert.equal(s.players[0].hand.length, before + 8);
+  assert.equal(E.current(s).id, 'p1');
+});
+
+test('NoU! đảo chiều cùng màu dội lượt phạt về người tấn công', () => {
+  const s = setup(4);
+  const a = C('r', 'd2'), rv = C('r', 'rev');
+  force(s, C('r', '1'), [[a, C('y', '1')], [rv, C('y', '2'), C('y', '3')]]);
+  E.play(s, 'p0', a.id);
+  assert.equal(E.current(s).id, 'p1');
+  assert.ok(E.play(s, 'p1', rv.id).ok);
+  assert.equal(E.current(s).id, 'p0');
+  assert.equal(s.pending, 2);
+});
+
+test('chen ngang với lá giống hệt', () => {
+  const s = setup(4);
+  const a = C('g', '7'), b = C('g', '7'), other = C('g', '8');
+  force(s, C('g', '2'), [[a, C('y', '1')], null, [b, other, C('b', '1')]]);
+  E.play(s, 'p0', a.id);
+  assert.equal(E.current(s).id, 'p1');
+  assert.ok(!E.isPlayable(s, 'p2', other));
+  assert.ok(E.isPlayable(s, 'p2', b));
+  assert.ok(E.play(s, 'p2', b.id).ok);
+  assert.equal(E.current(s).id, 'p3', 'lượt chạy tiếp từ người chen');
+});
+
+test('quên báo NoU bị bắt +2, báo sớm thì an toàn', () => {
+  const s = setup(3);
+  const a = C('r', '4');
+  force(s, C('r', '1'), [[a, C('y', '1')]]);
+  E.play(s, 'p0', a.id);
+  assert.equal(s.vulnerable, 'p0');
+  assert.ok(E.catchNoU(s, 'p2', 'p0').ok);
+  assert.equal(s.players[0].hand.length, 3);
+  // báo sớm
+  const s2 = setup(3);
+  const b = C('r', '4');
+  force(s2, C('r', '1'), [[b, C('y', '1')]]);
+  assert.ok(E.callNoU(s2, 'p0').ok);
+  E.play(s2, 'p0', b.id);
+  assert.equal(s2.vulnerable, null);
+  assert.equal(E.catchNoU(s2, 'p1', 'p0').ok, false);
+});
+
+test('cơ hội bắt hết khi người kế tiếp hành động', () => {
+  const s = setup(3);
+  const a = C('r', '4');
+  force(s, C('r', '1'), [[a, C('y', '1')]]);
+  E.play(s, 'p0', a.id);
+  E.draw(s, 'p1');
+  assert.equal(s.vulnerable, null);
+});
+
+test('thách thức +4: có tội thì người đánh rút 4, vô tội thì người thách rút 6', () => {
+  const s = setup(3, { stack: false, reflect: false });
+  const d4 = C('w', 'd4');
+  force(s, C('r', '1'), [[d4, C('r', '9'), C('y', '1')]]);
+  E.play(s, 'p0', d4.id, { color: 'b' });
+  assert.ok(E.canChallenge(s, 'p1'));
+  const h0 = s.players[0].hand.length;
+  E.challenge(s, 'p1');
+  assert.equal(s.players[0].hand.length, h0 + 4);
+  assert.equal(E.current(s).id, 'p1');
+
+  const s2 = setup(3, { stack: false, reflect: false });
+  const d42 = C('w', 'd4');
+  force(s2, C('r', '1'), [[d42, C('y', '9'), C('y', '1')]]);
+  E.play(s2, 'p0', d42.id, { color: 'b' });
+  const h1 = s2.players[1].hand.length;
+  E.challenge(s2, 'p1');
+  assert.equal(s2.players[1].hand.length, h1 + 6);
+  assert.equal(E.current(s2).id, 'p2');
+});
+
+test('luật 7-0: 7 đổi bài, 0 chuyền bài', () => {
+  const s = setup(3, { sevenZero: true });
+  const seven = C('r', '7');
+  const h2 = [C('b', '1'), C('b', '2'), C('b', '3')];
+  force(s, C('r', '1'), [[seven, C('y', '1'), C('y', '2')], null, h2]);
+  E.play(s, 'p0', seven.id, { target: 'p2' });
+  assert.equal(s.players[0].hand, h2);
+  assert.equal(s.players[2].hand.length, 2);
+});
+
+test('view ẩn bài người khác', () => {
+  const s = E.createGame(P(3), {}, { rng: E.mulberry32(3) });
+  const v = E.viewFor(s, 'p1');
+  assert.equal(v.hand.length, 7);
+  assert.ok(v.players.every((p) => p.hand === undefined));
+  E.draw(s, E.current(s).id);
+  const drawer = E.current(s).id;
+  const other = s.players.find((p) => p.id !== drawer && p.id !== E.current(s).id);
+  const ev = E.viewFor(s, other ? other.id : 'p1').events.filter((e) => e.type === 'draw').pop();
+  if (ev && ev.pid !== (other ? other.id : 'p1')) assert.equal(ev.cards, undefined);
+});
+
+test('mô phỏng 300 ván toàn bot: bảo toàn 108 lá, ván luôn kết thúc', () => {
+  for (let g = 0; g < 300; g++) {
+    const rng = E.mulberry32(g + 11);
+    const rules = { sevenZero: g % 2 === 0, drawUntil: g % 3 === 0, stack: g % 5 !== 0 };
+    const s = E.createGame(P(2 + (g % 5)), rules, { rng });
+    let steps = 0;
+    while (s.phase === 'play' && steps < 5000) {
+      steps++;
+      // đôi khi có người chen ngang / bắt NoU / báo NoU
+      if (s.vulnerable && rng() < 0.3) {
+        const catcher = s.players.find((p) => p.id !== s.vulnerable);
+        E.catchNoU(s, catcher.id, s.vulnerable);
+      }
+      for (const p of s.players) if (p.hand.length === 2 && E.current(s).id === p.id && rng() < 0.5) E.callNoU(s, p.id);
+      const jumper = s.players.find((p) => botJumpCard(s, p.id));
+      if (jumper && rng() < 0.5) { E.play(s, jumper.id, botJumpCard(s, jumper.id).id); continue; }
+      const cur = E.current(s);
+      const act = botDecide(s, cur.id, rng);
+      const res = E.applyAction(s, cur.id, act);
+      if (!res.ok) E.autoAct(s);
+      assert.equal(total(s), 108);
+    }
+    assert.equal(s.phase, 'over', 'ván ' + g + ' không kết thúc');
+    assert.equal(s.players.find((p) => p.id === s.winner).hand.length, 0);
+  }
+});
