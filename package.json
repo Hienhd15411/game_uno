@@ -5,7 +5,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "test:e2e": "node test/e2e/run.cjs",
-    "start": "python3 -m http.server 8080"
+    "start": "python3 -m http.server 8080",
+    "test:qc": "node test/qc/qc.cjs"
   },
   "devDependencies": {
     "playwright": "1.63.0"

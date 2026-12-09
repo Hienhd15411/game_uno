@@ -275,6 +275,34 @@ const tap = (p, id) => tapSel(p, `#hand .slot[data-id="${id}"] .hc`);
     expect((await host.evaluate(() => window.__nou.room.state.phase)) === 'play', 'không mở được ván mới');
   });
 
+  await scenario('2 lá +4: chạm nhãn "+ Kèm" và nút "Kèm hết" đều đánh kèm được; nhãn không bị cắt', async (page) => {
+    const { host } = await createRoom(page, { bots: 2 });
+    await start(host);
+    const setup = `s.turn = 0; s.pending = 0; s.drawn = null; s.color = 'r'; s.discard.push({ id: 9850, c: 'r', v: '5' });
+      s.players[0].hand = [{ id: 9851, c: 'w', v: 'd4' }, { id: 9852, c: 'w', v: 'd4' }, { id: 9853, c: 'b', v: '3' }, { id: 9854, c: 'g', v: '1' }, { id: 9855, c: 'y', v: '2' }];`;
+    await rig(host, setup);
+    await tap(host, 9851);
+    const clip = await host.evaluate(() => [...document.querySelectorAll('#hand .tip')].map((t) => { const r = t.getBoundingClientRect(); const h = document.querySelector('#hand').getBoundingClientRect(); return r.top >= h.top && r.left >= 0 && r.right <= innerWidth; }));
+    expect(clip.length === 2 && clip.every(Boolean), `nhãn bị cắt: ${clip}`);
+    // chạm thẳng vào nhãn "+ Kèm"
+    const tip = await host.evaluate(() => { const r = document.querySelector('#hand .hc.mate .tip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    await host.mouse.click(tip.x, tip.y);
+    await host.waitForTimeout(200);
+    expect((await host.evaluate(() => document.querySelectorAll('#hand .hc.sel').length)) === 2, 'chạm nhãn "+ Kèm" không chọn kèm được');
+    await host.click('#a-play');
+    await host.click('.color-pick button');
+    await host.waitForTimeout(400);
+    expect((await host.evaluate(() => window.__nou.room.state.pending)) === 8, 'đánh 2 lá +4 phải thành +8');
+    // nút Kèm hết
+    await rig(host, setup);
+    await tap(host, 9851);
+    await host.click('#a-all');
+    await host.click('#a-play');
+    await host.click('.color-pick button');
+    await host.waitForTimeout(400);
+    expect((await host.evaluate(() => window.__nou.room.state.pending)) === 8, 'nút Kèm hết + Đánh phải thành +8');
+  });
+
   await scenario('Sân Noel: tuần lộc, tuyết, không còn nhật ký ván, icon SVG', async (page) => {
     const { host } = await createRoom(page, { bots: 1, rules: { arena: 'noel' } });
     await start(host);

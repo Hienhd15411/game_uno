@@ -67,6 +67,10 @@ npm run test:e2e    # 11 kịch bản trình duyệt thật (Playwright): rút b
 python3 -m http.server 8080   # chơi thử tại http://localhost:8080 — nhiều tab cùng máy: thêm ?net=local
 ```
 
+## QC tự động
+- `npm run test:qc`: bot QC chơi trọn ván trên iPhone, Android nhỏ, iPad, laptop và soi lỗi ở mọi khung hình (nhãn bị cắt, lá tràn màn hình, lá không chạm được, lá kẹt ẩn, lá lật lộ mặt, nút quá nhỏ, lỗi JS…). Báo cáo + ảnh ở `test/qc/out/`; trên CI tải ở mục Artifacts `qc-report`. Có lỗi thì không deploy.
+- Agent `game-qc` (`.claude/agents/game-qc.md`): Claude chạy cả 3 bộ test, mở từng ảnh soi bằng mắt và trả về bảng lỗi kèm bằng chứng.
+
 ## Giới hạn đã biết
 - P2P dùng máy chủ ghép phòng công khai của PeerJS và STUN của Google; một số mạng 4G/công ty chặn WebRTC thì không vào được phòng (cần TURN server).
 - Chủ phòng đóng tab thì phòng dừng (người khác thấy thông báo); mở lại link chủ phòng trên cùng trình duyệt sẽ khôi phục ván.

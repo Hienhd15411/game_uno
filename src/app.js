@@ -85,7 +85,8 @@ let deadline = null;
 let resultShown = false;
 let lastTick = 0;
 const handRects = new Map();
-const newIds = new Set();
+const newIds = new Set(); // lá mới đang chờ hiện (đang bay hoặc chờ hiện dần)
+const bornNow = new Set(); // lá vừa tạo trong lần vẽ hiện tại
 let flipPending = false;
 const thinking = new Map();
 const cooldown = new Map();
@@ -219,9 +220,10 @@ function flyCard(html, from, to, { duration = 520, delay = 0, spin = -12, flip =
   const ry0 = flip ? 180 : 0;
   const T = (x, y, sc, rz, ry) => `perspective(900px) translate(${x}px,${y}px) scale(${sc}) rotateZ(${rz}deg) rotateY(${ry}deg)`;
   const anim = el.animate([
-    { transform: T(fx, fy, s0, 0, ry0), opacity: 0.9 },
-    { transform: T(mx, my, 1.25, spin / 2, ry0 / 2), opacity: 1, offset: 0.5 },
-    { transform: T(to.left, to.top, 1, spin, 0), opacity: 1 },
+    // không đổi opacity: opacity < 1 làm trình duyệt "dẹt" 3D → lộ mặt bài khi đang lật
+    { transform: T(fx, fy, s0, 0, ry0) },
+    { transform: T(mx, my, 1.25, spin / 2, ry0 / 2), offset: 0.5 },
+    { transform: T(to.left, to.top, 1, spin, 0) },
   ], { duration: REDUCED ? 1 : duration, delay, easing: 'cubic-bezier(.25,.7,.25,1)', fill: 'both' });
   return anim.finished.then(() => el.remove());
 }
@@ -560,11 +562,11 @@ function onView(v) {
 
   captureHandRects();
   flipPending = true;
+  bornNow.clear();
   renderGame();
   const incoming = new Set();
   for (const e of fresh) if (e.cards && cardOwner(e) === v.you && e.type !== 'start') e.cards.forEach((c) => incoming.add(c.id));
-  revealNew(incoming);
-  setTimeout(() => revealNew(new Set()), 2500); // lưới an toàn: không để lá nào bị ẩn mãi
+  revealNew(incoming, new Set(bornNow));
   runEvents(fresh, prev);
   if (v.phase === 'play' && v.turn === v.you && (!prev || prev.turn !== v.you || prev.phase !== 'play')) {
     sfx('turn');
@@ -678,6 +680,8 @@ function renderActions() {
     if (v.vulnerable && v.vulnerable !== v.you) h = `<span class="warn">${esc(nameOf(v.vulnerable))} chưa báo NoU — BẮT ngay!</span>`;
   }
   if (sel.length && v.phase === 'play') btns.unshift(`<button class="btn primary" id="a-play">Đánh ${sel.length > 1 ? sel.length + ' lá' : 'lá này'}</button>`);
+  const extra = sel.length && v.phase === 'play' ? matesOf(sel[0]).filter((id) => !sel.includes(id)) : [];
+  if (extra.length) btns.splice(1, 0, `<button class="btn" id="a-all">${icon('cards')} Kèm hết (×${sel.length + extra.length})</button>`);
   if (sel.length > 1) h = `Combo <b>×${sel.length}</b> — chạm lá dẫn, nút Đánh hoặc vuốt lên`;
   const nouHot = mp && v.phase === 'play' && ((cnt === 1 && !mp.safe) || v.canArm);
   const nouDone = mp && (mp.safe || mp.armed);
@@ -687,6 +691,7 @@ function renderActions() {
   box.innerHTML = btns.join('');
   const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
   on('#a-play', () => attemptPlay(sel));
+  on('#a-all', () => { sel = [sel[0], ...matesOf(sel[0])]; sfx('pop'); renderHand(); renderActions(); });
   on('#a-draw', () => act({ a: 'draw' }));
   on('#a-pass', () => act({ a: 'pass' }));
   on('#a-chal', () => act({ a: 'challenge' }));
@@ -710,7 +715,7 @@ function renderHand() {
       slot.dataset.id = c.id;
       slot.innerHTML = `<button class="hc">${cardHTML(c)}</button>`;
       bindCard(slot.firstElementChild, c.id);
-      if (handRects.size) { slot.firstElementChild.classList.add('incoming'); newIds.add(c.id); }
+      if (handRects.size) { slot.firstElementChild.classList.add('incoming'); newIds.add(c.id); bornNow.add(c.id); }
     }
     const b = slot.firstElementChild;
     const isSel = sel.includes(c.id);
@@ -722,7 +727,7 @@ function renderHand() {
     b.setAttribute('aria-label', `${cardLabel(c)}${playable ? (jump.has(c.id) ? ', chen ngang được' : ', đánh được') : ''}`);
     b.setAttribute('aria-disabled', String(!playable));
     let tip = b.querySelector('.tip');
-    const tipText = isSel ? (c.id === sel[0] ? (sel.length > 1 ? `Đánh ×${sel.length}` : 'Chạm để đánh') : 'Bỏ kèm') : isMate ? '+ Kèm' : jump.has(c.id) ? 'Chen!' : '';
+    const tipText = isSel ? (c.id === sel[0] ? (sel.length > 1 ? `Đánh ×${sel.length}` : 'Đánh') : 'Bỏ kèm') : isMate ? '+ Kèm' : jump.has(c.id) ? 'Chen!' : '';
     if (tipText && !tip) { tip = document.createElement('span'); tip.className = 'tip'; b.appendChild(tip); }
     if (tip) { if (tipText) tip.textContent = tipText; else tip.remove(); }
     order.push(slot);
@@ -774,6 +779,7 @@ function flyIntoHand(cards) {
       const t = slotTarget(c.id);
       if (!t) return;
       t.el.classList.add('incoming');
+      setTimeout(() => t.el.classList.remove('incoming'), 3000 + k * 120); // lưới an toàn
       flyCard(cardHTML(c), from, t.rect, { delay: k * 120, spin: t.angle, flip: true, lift: 40, duration: 560 }).then(() => {
         t.el.classList.remove('incoming');
         newIds.delete(c.id);
@@ -785,9 +791,11 @@ function flyIntoHand(cards) {
 }
 
 // Lá mới không đến từ nọc (vd. đổi bài lá 0): hiện dần tại chỗ
-function revealNew(skip) {
-  [...newIds].forEach((id) => {
-    if (skip.has(id)) return;
+// Chỉ xét lá sinh ra trong lần vẽ này: lá đang bay từ lần trước không bị lộ sớm
+function revealNew(skip, born) {
+  [...born].forEach((id) => {
+    if (skip.has(id)) { setTimeout(() => { const t = slotTarget(id); if (t) t.el.classList.remove('incoming'); newIds.delete(id); }, 4000); return; }
+    if (!newIds.has(id)) return;
     const t = slotTarget(id);
     newIds.delete(id);
     if (!t) return;
@@ -801,14 +809,14 @@ function layoutHand() {
   const n = hand.children.length;
   if (!n) return;
   const cw = hand.firstElementChild.firstElementChild.offsetWidth || 80;
-  const W = hand.parentElement.clientWidth - 64;
+  const W = hand.parentElement.clientWidth - 64 - cw * 0.35; // chừa chỗ cho lá rìa nghiêng khi xoè
   const MIN_VISIBLE = 32; // mỗi lá luôn lộ ít nhất 32px để chạm được
   let ov = n > 1 ? (W - n * cw) / (n - 1) : 0;
   ov = Math.max(-(cw - MIN_VISIBLE), Math.min(-4, ov));
   hand.style.setProperty('--overlap', ov + 'px');
   const overflow = n * cw + (n - 1) * ov > W;
   hand.classList.toggle('scroll', overflow);
-  const step = overflow ? 0 : Math.min(4, 30 / n);
+  const step = overflow ? 0 : Math.min(4, 24 / n); // xoè tối đa ±12°
   [...hand.children].forEach((slot, i) => {
     const off = i - (n - 1) / 2;
     slot.dataset.angle = REDUCED || !step ? 0 : off * step;

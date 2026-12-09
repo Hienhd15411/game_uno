@@ -30,8 +30,28 @@ jobs:
       - run: npm install --no-save playwright@1.63.0
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+  qc:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - name: QC bot (4 màn hình)
+        run: npm run test:qc
+        env:
+          QC_GAMES: 1
+      - name: Lưu báo cáo + ảnh QC
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qc-report
+          path: test/qc/out
   deploy:
-    needs: [test, e2e]
+    needs: [test, e2e, qc]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
