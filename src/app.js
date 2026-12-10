@@ -13,7 +13,7 @@ const params = new URLSearchParams(location.search);
 const NET = params.get('net') === 'local' ? 'local' : 'peer';
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-// Avatar = phỉnh màu (c0…c11) + chữ cái đầu tên; màu khai báo ở styles.css (--av-N)
+// Avatar = vòng tròn màu kiểu đồng xu poker (c0…c11) + chữ cái đầu tên; màu khai báo ở styles.css (--av-N)
 const AVATARS = Array.from({ length: 12 }, (_, i) => 'c' + i);
 const avKey = (a) => (/^c\d{1,2}$/.test(a || '') && Number(a.slice(1)) < 12 ? a : 'c0');
 const initial = (name) => esc((String(name || '?').trim()[0] || '?').toUpperCase());
@@ -289,10 +289,11 @@ function overlay(html, { dismiss = true } = {}) {
   closeOverlay();
   const o = document.createElement('div');
   o.className = 'overlay';
-  o.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
+  o.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${dismiss ? `<button type="button" class="btn icon ghost sheet-x" aria-label="Đóng">${icon('x')}</button>` : ''}${html}</div>`;
+  if (dismiss) o.dataset.dismiss = '1';
   document.body.appendChild(o);
-  if (dismiss) o.addEventListener('click', (e) => { if (e.target === o) o.remove(); });
-  const f = o.querySelector('button, input');
+  if (dismiss) o.addEventListener('click', (e) => { if (e.target === o || e.target.closest('.sheet-x')) o.remove(); });
+  const f = o.querySelector('.sheet > :not(.sheet-x) button, .sheet input, .sheet-x');
   if (f) f.focus();
   return o;
 }
@@ -303,7 +304,7 @@ function pickColor(n = 1) {
       <p class="note">Gợi ý: chọn màu bạn đang có nhiều nhất.</p>`);
     o.addEventListener('click', (e) => {
       const b = e.target.closest('[data-c]');
-      if (b) { o.remove(); resolve(b.dataset.c); } else if (e.target === o) resolve(null);
+      if (b) { o.remove(); resolve(b.dataset.c); } else if (e.target === o || e.target.closest('.sheet-x')) resolve(null);
     });
   });
 }
@@ -315,7 +316,7 @@ function pickTarget() {
       <p class="note">Bạn sẽ nhận toàn bộ bài của người đó, họ nhận bài của bạn.</p>`);
     o.addEventListener('click', (e) => {
       const b = e.target.closest('[data-t]');
-      if (b) { o.remove(); resolve(b.dataset.t); } else if (e.target === o) resolve(null);
+      if (b) { o.remove(); resolve(b.dataset.t); } else if (e.target === o || e.target.closest('.sheet-x')) resolve(null);
     });
   });
 }
@@ -335,7 +336,7 @@ function renderHome(err = '') {
     <p class="tagline">Game bài đổi màu — tạo phòng, gửi mã, chơi ngay.</p>
     <div class="card-box"><div class="field"><label for="nm">Tên của bạn</label>
       <input id="nm" class="input" maxlength="16" value="${esc(me.name)}" placeholder="Nhập tên" autocomplete="nickname"></div>
-    <div class="field" style="margin-bottom:0"><label id="avl">Màu phỉnh</label>
+    <div class="field" style="margin-bottom:0"><label id="avl">Màu của bạn</label>
       <div class="avatars" role="group" aria-labelledby="avl">${AVATARS.map((a, i) => `<button type="button" data-av="${a}" aria-pressed="${a === me.avatar}" aria-label="Màu ${i + 1}">${chip({ avatar: a, name: me.name || '?' })}</button>`).join('')}</div></div></div>
     <div class="card-box"><div class="stack">
       ${roomParam ? `<button class="btn primary big" id="join-direct">Vào phòng ${roomParam}</button><div class="divider">hoặc</div>` : ''}
@@ -351,7 +352,7 @@ function renderHome(err = '') {
       <li><b>Phản đòn NoU!</b>: bị +2/+4 thì đánh Đảo chiều cùng màu để dội lại.</li>
       <li><b>Chen ngang</b>: có lá giống hệt lá trên bàn thì đánh ngay dù chưa tới lượt.</li>
       <li>Lá <b>0</b>: chọn 1 người để đổi cả tay bài. Nhiều lá giống hệt có thể đánh cùng lúc.</li>
-      <li>Chạm phỉnh của người khác để ném cảm xúc hoặc giục họ.</li>
+      <li>Chạm ảnh đại diện của người khác để ném cảm xúc hoặc giục họ.</li>
     </ul></details>
   </div></section>`;
   const nm = $('#nm');

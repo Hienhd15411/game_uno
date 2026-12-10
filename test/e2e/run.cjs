@@ -269,7 +269,7 @@ const tap = (p, id) => tapSel(p, `#hand .slot[data-id="${id}"] .hc`);
     await host.waitForSelector('.result-sheet', { timeout: 4000 });
     expect((await host.textContent('.res-hero h2')).includes('Bạn thắng'), 'không báo thắng');
     expect((await host.$$('.rank li')).length === 3, 'bảng điểm phải có 3 người');
-    expect(await host.isVisible('.rank li.win .chip-av'), 'thiếu phỉnh người thắng');
+    expect(await host.isVisible('.rank li.win .chip-av'), 'thiếu ảnh đại diện người thắng');
     await host.click('#again');
     await host.waitForTimeout(500);
     expect((await host.evaluate(() => window.__nou.room.state.phase)) === 'play', 'không mở được ván mới');
@@ -301,6 +301,23 @@ const tap = (p, id) => tapSel(p, `#hand .slot[data-id="${id}"] .hc`);
     await host.click('.color-pick button');
     await host.waitForTimeout(400);
     expect((await host.evaluate(() => window.__nou.room.state.pending)) === 8, 'nút Kèm hết + Đánh phải thành +8');
+  });
+
+  await scenario('Bảng Chat nhanh / Chọn màu có nút X để đóng (và không đánh bài khi đóng)', async (page) => {
+    const { host } = await createRoom(page, { bots: 1 });
+    await start(host);
+    await host.click('#b-chat');
+    await host.waitForSelector('.overlay .sheet-x');
+    await host.click('.overlay .sheet-x');
+    expect(!(await host.$('.overlay')), 'bấm X mà bảng chat không đóng');
+    await rig(host, `s.turn = 0; s.pending = 0; s.drawn = null; s.color = 'r'; s.discard.push({ id: 9870, c: 'r', v: '5' });
+      s.players[0].hand = [{ id: 9871, c: 'w', v: 'wild' }, { id: 9872, c: 'b', v: '3' }];`);
+    await tap(host, 9871); await tap(host, 9871);
+    await host.waitForSelector('.color-pick');
+    await host.click('.overlay .sheet-x');
+    await host.waitForTimeout(300);
+    expect(!(await host.$('.overlay')), 'bấm X mà bảng chọn màu không đóng');
+    expect((await handLen(host)) === 2, 'đóng bảng chọn màu mà lá vẫn bị đánh');
   });
 
   await scenario('Sân Noel: tuần lộc, tuyết, không còn nhật ký ván, icon SVG', async (page) => {

@@ -95,6 +95,9 @@ function monitor() {
     });
   };
   function checkSheets() {
+    document.querySelectorAll('.overlay[data-dismiss]').forEach((o) => {
+      if (!o.querySelector('.sheet-x')) report('KHONG_NUT_DONG', `bảng "${(o.querySelector('h2') || {}).textContent || '?'}" không có nút đóng`);
+    });
     document.querySelectorAll('.sheet, .popover').forEach((s) => {
       if (s.getAnimations().length || s.parentElement.getAnimations().length) return; // đang trượt lên
       const r = s.getBoundingClientRect();
