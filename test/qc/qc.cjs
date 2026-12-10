@@ -158,6 +158,13 @@ async function tapSel(p, sel, touch) {
 
 async function playGames(p, vp, shots, issues) {
   const touch = !!vp.hasTouch;
+  const press = async (sel) => {
+    if (!(await p.$(sel))) return false;
+    if (await tapSel(p, sel, touch)) return true;
+    const who = await p.evaluate((q) => { const r = document.querySelector(q).getBoundingClientRect(); const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return h ? h.tagName.toLowerCase() + '.' + String(h.className.baseVal ?? h.className).trim() : 'ngoài màn hình'; }, sel);
+    issues.push({ code: 'KHONG_CHAM_DUOC', msg: `nút ${sel} bị che bởi ${who}` });
+    return false;
+  };
   let games = 0;
   const T_END = Date.now() + Number(process.env.QC_SECONDS || 240) * 1000;
   let lastSeq = -1;
@@ -171,7 +178,8 @@ async function playGames(p, vp, shots, issues) {
     // ván kẹt = không có sự kiện mới trong 20 giây khi đang chơi
     if (st && st.seq !== lastSeq) { lastSeq = st.seq; lastMove = Date.now(); }
     else if (st && st.phase === 'play' && Date.now() - lastMove > 20000) {
-      issues.push({ code: 'KET_VAN', msg: `ván đứng yên 20 giây (lượt ${st.turn}, phạt ${st.pending}, ${st.n} lá)` });
+      const ui = await p.evaluate(() => ({ drawn: window.__nou.view.drawn, playable: window.__nou.view.playable, actions: (document.querySelector('#actions') || {}).innerText, ok: document.querySelectorAll('#hand .hc.ok').length, sel: document.querySelectorAll('#hand .hc.sel').length, overlay: (document.querySelector('.overlay h2') || {}).textContent || null, scroll: document.querySelector('#hand').classList.contains('scroll') }));
+      issues.push({ code: 'KET_VAN', msg: `ván đứng yên 20 giây (lượt ${st.turn}, phạt ${st.pending}, ${st.n} lá) — ${JSON.stringify(ui).replace(/\n/g, ' / ')}` });
       await p.screenshot({ path: path.join(OUT, `${vp.name}-loi-KET_VAN.png`) });
       break;
     }
@@ -187,7 +195,7 @@ async function playGames(p, vp, shots, issues) {
     if (!st.mine) { await p.waitForTimeout(250); continue; }
     if (!shots.game) { shots.game = 1; await p.screenshot({ path: path.join(OUT, `${vp.name}-ban-choi.png`) }); }
     await p.keyboard.press('Escape').catch(() => {});
-    if (st.n === 2 || st.canArm) { const nb = await p.$('#a-nou:not([disabled])'); if (nb) await tapSel(p, '#a-nou', touch); }
+    if (st.n === 2 || st.canArm) await press('#a-nou:not([disabled])');
     const okId = await p.evaluate(() => { const b = document.querySelector('#hand .hc.ok'); return b && b.parentElement.dataset.id; });
     if (okId) {
       if (!(await tapSel(p, `#hand .slot[data-id="${okId}"] .hc`, touch))) issues.push({ code: 'KHONG_CHAM_DUOC', msg: `bot QC không chạm được lá ${okId}` });
@@ -200,15 +208,18 @@ async function playGames(p, vp, shots, issues) {
         await p.waitForTimeout(150);
         if (!shots.combo) { shots.combo = 1; await p.screenshot({ path: path.join(OUT, `${vp.name}-chon-combo.png`) }); }
       }
-      if (await p.$('#a-play')) await tapSel(p, '#a-play', touch);
+      await press('#a-play');
       await p.waitForTimeout(150);
-      if (await p.$('.color-pick button')) { if (!shots.color) { shots.color = 1; await p.screenshot({ path: path.join(OUT, `${vp.name}-chon-mau.png`) }); } await tapSel(p, '.color-pick button', touch); }
-      if (await p.$('.target-pick button')) await tapSel(p, '.target-pick button', touch);
+      if (await p.$('.color-pick button')) { if (!shots.color) { shots.color = 1; await p.screenshot({ path: path.join(OUT, `${vp.name}-chon-mau.png`) }); } await press('.color-pick button'); }
+      await p.waitForTimeout(100);
+      await press('.target-pick button');
     } else if (await p.$('#a-draw')) {
-      await tapSel(p, '#a-draw', touch);
+      await press('#a-draw');
       if (!shots.draw) { shots.draw = 1; await p.waitForTimeout(260); await p.screenshot({ path: path.join(OUT, `${vp.name}-dang-rut.png`) }); }
       await p.waitForTimeout(700);
-      if (await p.$('#a-pass')) await tapSel(p, '#a-pass', touch);
+      await press('#a-pass');
+    } else {
+      await press('#a-pass');
     }
     await p.waitForTimeout(250);
   }
