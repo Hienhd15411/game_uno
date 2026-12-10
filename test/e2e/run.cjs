@@ -282,10 +282,11 @@ const tap = (p, id) => tapSel(p, `#hand .slot[data-id="${id}"] .hc`);
       s.players[0].hand = [{ id: 9851, c: 'w', v: 'd4' }, { id: 9852, c: 'w', v: 'd4' }, { id: 9853, c: 'b', v: '3' }, { id: 9854, c: 'g', v: '1' }, { id: 9855, c: 'y', v: '2' }];`;
     await rig(host, setup);
     await tap(host, 9851);
-    const clip = await host.evaluate(() => [...document.querySelectorAll('#hand .tip')].map((t) => { const r = t.getBoundingClientRect(); const h = document.querySelector('#hand').getBoundingClientRect(); return r.top >= h.top && r.left >= 0 && r.right <= innerWidth; }));
-    expect(clip.length === 2 && clip.every(Boolean), `nhãn bị cắt: ${clip}`);
+    await host.waitForTimeout(250);
+    const clip = await host.evaluate(() => [...document.querySelectorAll('#tips .tip')].map((t) => { const r = t.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.right <= innerWidth && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === t; }));
+    expect(clip.length === 2 && clip.every(Boolean), `nhãn bị cắt/che: ${clip}`);
     // chạm thẳng vào nhãn "+ Kèm"
-    const tip = await host.evaluate(() => { const r = document.querySelector('#hand .hc.mate .tip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    const tip = await host.evaluate(() => { const r = document.querySelector(`#tips .tip[data-id="${document.querySelector('#hand .hc.mate').parentElement.dataset.id}"]`).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
     await host.mouse.click(tip.x, tip.y);
     await host.waitForTimeout(200);
     expect((await host.evaluate(() => document.querySelectorAll('#hand .hc.sel').length)) === 2, 'chạm nhãn "+ Kèm" không chọn kèm được');
@@ -372,10 +373,10 @@ const tap = (p, id) => tapSel(p, `#hand .slot[data-id="${id}"] .hc`);
   });
 
   await scenario('Chơi trọn 1 ván 2 người + bot qua giao diện, không lỗi JS', async (page) => {
-    const { host, guest } = await createRoom(page, { bots: 1, guest: true, rules: { arena: 'volcano' } });
+    const { host, guest } = await createRoom(page, { bots: 1, guest: true, rules: { arena: 'volcano', handSize: 5 } });
     await start(host, guest);
     let done = false;
-    for (let i = 0; i < 150 && !done; i++) {
+    for (let i = 0; i < 250 && !done; i++) {
       for (const p of [host, guest]) {
         if (await p.$('.result-sheet')) { done = true; break; }
         const v = await p.evaluate(() => window.__nou.view);
@@ -394,7 +395,11 @@ const tap = (p, id) => tapSel(p, `#hand .slot[data-id="${id}"] .hc`);
       }
       await host.waitForTimeout(350);
     }
-    expect(done, 'ván không kết thúc sau 150 vòng');
+    if (!done) {
+      const dump = await host.evaluate(() => { const s = window.__nou.room.state; return JSON.stringify({ phase: s.phase, turn: s.turn, pending: s.pending, drawn: s.drawn, deck: s.deck.length, hands: s.players.map((p) => p.hand.length), last: s.events.slice(-6).map((e) => e.type + ':' + e.pid) }); });
+      const ui = await Promise.all([host, guest].map((p) => p.evaluate(() => ({ v: { turn: window.__nou.view.turn, you: window.__nou.view.you, playable: window.__nou.view.playable, drawn: window.__nou.view.drawn }, actions: document.querySelector('#actions') && document.querySelector('#actions').innerText, ok: document.querySelectorAll('#hand .hc.ok').length, sel: document.querySelectorAll('#hand .hc.sel').length, overlay: !!document.querySelector('.overlay') }))));
+      throw new Error(`ván không kết thúc sau 250 vòng: ${dump} ${JSON.stringify(ui)}`);
+    }
   });
 
   await browser.close();

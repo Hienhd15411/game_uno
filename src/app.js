@@ -504,7 +504,7 @@ function buildGame() {
       <div class="hint" id="hint" aria-live="polite"></div>
       <div class="actions" id="actions"></div>
     </div>
-    <div class="hand-wrap"><div class="hand" id="hand" role="group" aria-label="Bài của bạn"></div></div>
+    <div class="hand-wrap"><div class="hand" id="hand" role="group" aria-label="Bài của bạn"></div><div class="hand-tips" id="tips"></div></div>
   </section>`;
   document.body.dataset.arena = '';
   applyArena(arenaOf(view));
@@ -727,10 +727,8 @@ function renderHand() {
     const playable = ok.has(c.id) || jump.has(c.id);
     b.setAttribute('aria-label', `${cardLabel(c)}${playable ? (jump.has(c.id) ? ', chen ngang được' : ', đánh được') : ''}`);
     b.setAttribute('aria-disabled', String(!playable));
-    let tip = b.querySelector('.tip');
     const tipText = isSel ? (c.id === sel[0] ? (sel.length > 1 ? `Đánh ×${sel.length}` : 'Đánh') : 'Bỏ kèm') : isMate ? '+ Kèm' : jump.has(c.id) ? 'Chen!' : '';
-    if (tipText && !tip) { tip = document.createElement('span'); tip.className = 'tip'; b.appendChild(tip); }
-    if (tip) { if (tipText) tip.textContent = tipText; else tip.remove(); }
+    if (tipText) b.dataset.tip = tipText; else delete b.dataset.tip;
     order.push(slot);
   }
   existing.forEach((el) => el.remove());
@@ -1231,8 +1229,61 @@ function showResult() {
 }
 
 // ===================== Đồng hồ lượt =====================
+// Nhãn trên lá (Đánh / + Kèm / Chen!) nằm ở lớp riêng phía trên cả tay bài:
+// không lá nào che được nhãn, và chạm nhãn = chạm lá đó.
+function placeTips() {
+  const layer = $('#tips');
+  if (!layer) return;
+  const want = new Map();
+  const hand = $('#hand');
+  const hr = hand.getBoundingClientRect();
+  const lr = layer.getBoundingClientRect();
+  document.querySelectorAll('#hand .hc[data-tip]').forEach((b) => {
+    if (b.classList.contains('incoming')) return;
+    const r = b.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    if (cx < Math.max(0, hr.left) || cx > Math.min(innerWidth, hr.right)) return; // lá đang cuộn khuất
+    want.set(b.parentElement.dataset.id, { text: b.dataset.tip, cx, top: r.top });
+  });
+  const have = new Map([...layer.children].map((t) => [t.dataset.id, t]));
+  have.forEach((t, id) => { if (!want.has(id)) t.remove(); });
+  const SHORT = { '+ Kèm': '+', 'Bỏ kèm': '−', 'Chen!': 'Chen' };
+  const items = [...want.entries()].map(([id, w]) => {
+    let t = have.get(id);
+    if (!t) {
+      t = document.createElement('button');
+      t.type = 'button';
+      t.className = 'tip';
+      t.dataset.id = id;
+      t.tabIndex = -1;
+      t.addEventListener('click', () => onTap(Number(id)));
+      layer.appendChild(t);
+    }
+    if (t.dataset.full !== w.text) { t.dataset.full = w.text; t.textContent = w.text; t.setAttribute('aria-label', w.text); }
+    return { t, w, id };
+  }).sort((a, b) => a.w.cx - b.w.cx);
+  // nhãn chen nhau (lá xếp sát): rút gọn nhãn phụ, vẫn chạm thì xếp tầng
+  const spanOf = (it) => { const half = it.t.offsetWidth / 2; const x = Math.min(innerWidth - 6 - half, Math.max(6 + half, it.w.cx)); return [x - half, x + half, x]; };
+  const crowded = items.some((it, i) => i && spanOf(items[i - 1])[1] + 3 > spanOf(it)[0]);
+  items.forEach((it) => {
+    const txt = crowded && SHORT[it.w.text] ? SHORT[it.w.text] : it.w.text;
+    if (it.t.textContent !== txt) it.t.textContent = txt;
+  });
+  const rows = [];
+  items.forEach((it) => {
+    const [l, r, x] = spanOf(it);
+    const h = it.t.offsetHeight;
+    let row = 0;
+    while ((rows[row] || []).some(([a, b]) => l < b + 3 && r > a - 3)) row++;
+    (rows[row] = rows[row] || []).push([l, r]);
+    it.t.style.transform = `translate(${l - lr.left}px, ${it.w.top - lr.top - (h + 4) * (row + 1)}px)`;
+    void x;
+  });
+}
+
 function frame() {
   requestAnimationFrame(frame);
+  if (view && $('#tips')) placeTips();
   if (!view || view.phase !== 'play' || deadline == null) return;
   const total = (view.rules.turnSeconds || 1) * 1000;
   const left = Math.max(0, deadline - performance.now());

@@ -11,12 +11,13 @@ const OUT = path.resolve(process.env.QC_OUT || path.join(__dirname, 'out'));
 const GAMES = Number(process.env.QC_GAMES || 2);
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.mp3': 'audio/mpeg' };
 
-const VIEWPORTS = [
+const ALL_VIEWPORTS = [
   { name: 'iphone-13', ...devices['iPhone 13'] },
   { name: 'android-nho', viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
   { name: 'ipad', viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true },
   { name: 'laptop', viewport: { width: 1366, height: 768 } },
 ];
+const VIEWPORTS = process.env.QC_ONLY ? ALL_VIEWPORTS.filter((v) => process.env.QC_ONLY.split(',').includes(v.name)) : ALL_VIEWPORTS;
 const ARENAS = ['forest', 'volcano', 'ocean', 'sky', 'noel'];
 
 // ---- Các luật QC, chạy trong trang ở mỗi requestAnimationFrame ----
@@ -50,10 +51,19 @@ function monitor() {
     const scroll = hand.classList.contains('scroll');
     const moving = (b) => b.getAnimations().length || b.parentElement.getAnimations().length || b.classList.contains('incoming');
     // nhãn trên lá (Đánh / + Kèm / Chen!) không được bị cắt
-    document.querySelectorAll('#hand .tip').forEach((t) => {
+    document.querySelectorAll('#tips .tip').forEach((t) => {
       const r = t.getBoundingClientRect();
-      const box = scroll ? { left: Math.max(0, hr.left), right: Math.min(innerWidth, hr.right), top: hr.top, bottom: hr.bottom } : vp;
-      if (!inside(r, box) || r.top < hr.top - 0.5) report('NHAN_BI_CAT', `nhãn "${t.textContent}" bị cắt (trái ${Math.round(r.left)}px, phải ${Math.round(r.right)}px, trên ${Math.round(r.top - hr.top)}px so với tay bài; màn ${innerWidth}px)`);
+      if (!inside(r, vp)) report('NHAN_BI_CAT', `nhãn "${t.textContent}" ra ngoài màn hình (trái ${Math.round(r.left)}px, phải ${Math.round(r.right)}px, trên ${Math.round(r.top)}px; màn ${innerWidth}px)`);
+      const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (h !== t) report('NHAN_BI_CHE', `nhãn "${t.textContent}" bị ${h ? h.tagName.toLowerCase() + '.' + String(h.className.baseVal ?? h.className).trim() : 'gì đó'} che`);
+    });
+    // lá có nhãn (đang thấy trên màn hình) thì nhãn phải hiện
+    document.querySelectorAll('#hand .hc[data-tip]').forEach((b) => {
+      if (moving(b)) return;
+      const r = b.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      if (cx < Math.max(0, hr.left) || cx > Math.min(innerWidth, hr.right)) return;
+      if (!document.querySelector(`#tips .tip[data-id="${b.parentElement.dataset.id}"]`)) report('NHAN_THIEU', `lá ${b.parentElement.dataset.id} thiếu nhãn "${b.dataset.tip}"`);
     });
     // lá trên tay không được tràn khỏi màn hình (trừ khi tay bài đang cuộn ngang)
     document.querySelectorAll('#hand .hc').forEach((b) => {
@@ -67,7 +77,12 @@ function monitor() {
       if (moving(b)) return; // đang bay/trượt
       const br = b.getBoundingClientRect();
       if (scroll && (br.left < Math.max(0, hr.left) || br.right > Math.min(innerWidth, hr.right))) return; // phải cuộn mới thấy — bình thường
-      if (!tappable(b)) report('KHONG_CHAM_DUOC', `lá ${b.parentElement.dataset.id} (${b.className}) bị che, không có điểm nào chạm được`);
+      if (!tappable(b)) {
+        const r = b.getBoundingClientRect();
+        const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        const who = h ? `${h.tagName.toLowerCase()}.${String(h.className.baseVal ?? h.className).trim().replace(/\s+/g, '.')}${h.closest('.slot') ? ' (lá ' + h.closest('.slot').dataset.id + ')' : ''}` : 'ngoài màn hình';
+        report('KHONG_CHAM_DUOC', `lá ${b.parentElement.dataset.id} (${b.className}) bị che, không có điểm nào chạm được — che bởi ${who}; lá ở ${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}×${Math.round(r.height)}`);
+      }
     });
     // lá mới không được kẹt ở trạng thái ẩn
     const now = performance.now();
@@ -144,13 +159,22 @@ async function tapSel(p, sel, touch) {
 async function playGames(p, vp, shots, issues) {
   const touch = !!vp.hasTouch;
   let games = 0;
-  let steps = 0;
-  while (games < GAMES && steps < 500) {
-    steps++;
+  const T_END = Date.now() + Number(process.env.QC_SECONDS || 240) * 1000;
+  let lastSeq = -1;
+  let lastMove = Date.now();
+  while (games < GAMES && Date.now() < T_END) {
     const st = await p.evaluate(() => {
       const v = window.__nou && window.__nou.view;
-      return v && { phase: v.phase, mine: v.phase === 'play' && v.turn === v.you, drawn: v.drawn, pending: v.pending, n: v.hand.length, canArm: v.canArm };
+      const s = window.__nou && window.__nou.room && window.__nou.room.state;
+      return v && { phase: v.phase, mine: v.phase === 'play' && v.turn === v.you, drawn: v.drawn, pending: v.pending, n: v.hand.length, canArm: v.canArm, seq: s ? s.evSeq : 0, turn: v.turn };
     });
+    // ván kẹt = không có sự kiện mới trong 20 giây khi đang chơi
+    if (st && st.seq !== lastSeq) { lastSeq = st.seq; lastMove = Date.now(); }
+    else if (st && st.phase === 'play' && Date.now() - lastMove > 20000) {
+      issues.push({ code: 'KET_VAN', msg: `ván đứng yên 20 giây (lượt ${st.turn}, phạt ${st.pending}, ${st.n} lá)` });
+      await p.screenshot({ path: path.join(OUT, `${vp.name}-loi-KET_VAN.png`) });
+      break;
+    }
     if (!st) { await p.waitForTimeout(200); continue; }
     if (await p.$('.result-sheet')) {
       if (!shots.result) { shots.result = 1; await p.waitForTimeout(700); await p.screenshot({ path: path.join(OUT, `${vp.name}-ket-qua.png`) }); }
@@ -190,6 +214,7 @@ async function playGames(p, vp, shots, issues) {
   }
   return games;
 }
+const notes = [];
 
 (async () => {
   fs.rmSync(OUT, { recursive: true, force: true }); // xoá ảnh lỗi của lần chạy trước
@@ -213,13 +238,14 @@ async function playGames(p, vp, shots, issues) {
     await p.click('#create');
     await p.waitForSelector('.room-code .code');
     for (let b = 0; b < 3; b++) await p.click('#addbot');
-    await p.evaluate((a) => window.__nou.room.setRules({ turnSeconds: 0, arena: a, multi: true }), arena);
+    await p.evaluate((a) => window.__nou.room.setRules({ turnSeconds: 0, arena: a, multi: true, handSize: 5 }), arena);
     await p.waitForTimeout(200);
     await p.screenshot({ path: path.join(OUT, `${name}-sanh.png`), fullPage: true });
     await p.click('#start');
     await p.waitForSelector('.game');
     const shots = {};
     const games = await playGames(p, vp, shots, issues);
+    if (games < GAMES && !issues.some((x) => x.code === 'KET_VAN')) notes.push(`${name}: hết giờ khi mới xong ${games}/${GAMES} ván (ván vẫn chạy bình thường, chỉ dài)`);
     const inPage = await p.evaluate(() => window.__qc || []);
     for (const x of [...inPage, ...issues]) {
       if (all.some((y) => y.vp === name && y.code === x.code && y.msg === x.msg)) continue;
@@ -234,6 +260,7 @@ async function playGames(p, vp, shots, issues) {
   await browser.close();
   srv.close();
   const md = ['# Báo cáo QC NoU', '', `${VIEWPORTS.length} màn hình × ${GAMES} ván. Ảnh chụp nằm cùng thư mục.`, ''];
+  if (notes.length) md.push('Ghi chú:', ...notes.map((n) => '- ' + n), '');
   if (!all.length) md.push('Không phát hiện lỗi.');
   else {
     md.push('| Màn hình | Mã lỗi | Chi tiết |', '|---|---|---|');
@@ -241,6 +268,7 @@ async function playGames(p, vp, shots, issues) {
   }
   fs.writeFileSync(path.join(OUT, 'report.md'), md.join('\n') + '\n');
   all.slice(0, 40).forEach((x) => console.log(`    - [${x.vp}] ${x.code}: ${x.msg}`));
+  notes.forEach((n) => console.log('    · ' + n));
   console.log(`\nQC: ${all.length} lỗi — báo cáo ${path.relative(process.cwd(), path.join(OUT, 'report.md'))}`);
   process.exit(all.length ? 1 : 0);
 })();

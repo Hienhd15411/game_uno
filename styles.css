@@ -275,7 +275,7 @@ details.howto ul { margin: 0; padding-left: 18px; }
 .hint.mine { color: var(--brass); font-weight: 700; }
 .hint .warn { color: #ff8b78; font-weight: 800; }
 .hint .go { color: var(--brass); font-weight: 800; }
-.actions { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 4px; }
 .actions .btn { min-height: 42px; padding: 0 14px; font-size: 14.5px; }
 .nou-btn { font-family: var(--font-display); font-weight: 800; letter-spacing: 0.5px; }
 .nou-btn.hot { background: var(--danger); color: #fff; border-color: var(--danger-dk); box-shadow: 0 3px 0 var(--danger-dk); animation: catch 0.8s infinite; }
@@ -293,12 +293,12 @@ details.howto ul { margin: 0; padding-left: 18px; }
 .hand .hc.ok .card { box-shadow: 0 0 0 2px #fff, 0 10px 18px rgba(0, 0, 0, 0.45); }
 .hand .hc.jump, .hand .hc.mate { transform: translateY(-14px); }
 .hand .hc.jump .card, .hand .hc.mate .card { box-shadow: 0 0 0 3px var(--brass), 0 10px 18px rgba(0, 0, 0, 0.45); }
-.hand .hc.sel { transform: translateY(-26px); z-index: 2; }
+.hand .hc.sel { transform: translateY(-26px); }
 .hand .hc.sel .card { box-shadow: 0 0 0 3px var(--brass), 0 16px 24px rgba(0, 0, 0, 0.55); }
 .hand .hc.dragging { transition: none; z-index: 5; }
-.hand .hc .tip { position: absolute; top: -24px; max-width: calc(var(--cw) + 16px); overflow: hidden; text-overflow: ellipsis; left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 800; color: var(--brass-ink); background: var(--brass); padding: 2px 7px; border-radius: 5px; white-space: nowrap; cursor: pointer; box-shadow: 0 2px 0 var(--brass-dk); }
-.hand .hc .tip::before { content: ''; position: absolute; inset: -10px -6px; } /* vùng chạm rộng hơn nhãn */
-.hand .hc.mate { z-index: 3; }
+.hand-tips { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
+.hand-tips .tip { position: absolute; left: 0; top: 0; pointer-events: auto; border: 0; cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 800; color: var(--brass-ink); background: var(--brass); padding: 3px 8px; border-radius: 6px; white-space: nowrap; box-shadow: 0 2px 0 var(--brass-dk); will-change: transform; }
+.hand-tips .tip::before { content: ''; position: absolute; inset: -8px -6px; } /* vùng chạm rộng hơn nhãn */
 .hand .hc.incoming { visibility: hidden; }
 
 /* ===== Lá bài ===== */
