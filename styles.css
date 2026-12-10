@@ -144,6 +144,10 @@ body[data-arena='noel'] .chip-av::after {
 /* ===== Màn hình chào / sảnh ===== */
 .screen { flex: 1; overflow-y: auto; display: flex; justify-content: center; padding: max(20px, env(safe-area-inset-top)) 16px 28px; background: radial-gradient(120% 70% at 50% 0%, var(--felt-dk), var(--ink-0) 70%); }
 .panel { width: min(440px, 100%); margin: auto 0; }
+.screen { position: relative; }
+.screen-tools { position: absolute; top: max(10px, env(safe-area-inset-top)); right: 10px; z-index: 2; }
+.btn.icon.off { color: var(--text-dim); position: relative; }
+.btn.icon.off::after { content: ''; position: absolute; width: 22px; height: 2px; border-radius: 2px; background: currentColor; transform: rotate(-45deg); }
 .brand { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 8px 0 6px; }
 .brand-fan { position: relative; width: 58px; height: 58px; }
 .brand-fan i { position: absolute; left: 18px; top: 4px; width: 26px; height: 40px; border-radius: 5px; border: 2px solid #fff; transform-origin: 50% 110%; box-shadow: 0 2px 0 rgba(0, 0, 0, 0.4); }

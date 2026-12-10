@@ -60,6 +60,7 @@ let musicTimer = null;
 let musicNodes = [];
 let musicEl = null;
 let musicOn = localStorage.getItem('nou-music') !== '0';
+let resultOn = false; // đang phát nhạc thắng/thua
 
 function track(node) { musicNodes.push(node); return node; }
 
@@ -182,16 +183,24 @@ async function fileExists(url) {
 
 export const music = {
   get on() { return musicOn; },
-  toggle() { musicOn = !musicOn; localStorage.setItem('nou-music', musicOn ? '1' : '0'); if (!musicOn) this.stop(); return musicOn; },
+  toggle() {
+    musicOn = !musicOn;
+    localStorage.setItem('nou-music', musicOn ? '1' : '0');
+    if (!musicOn) { this.stop(); bgm.pause(); } else bgm.resume();
+    return musicOn;
+  },
   stop() {
     clearTimeout(musicTimer);
     musicTimer = null;
     for (const n of musicNodes) { try { n.stop(); } catch { /* noop */ } }
     musicNodes = [];
     if (musicEl) { musicEl.pause(); musicEl = null; }
+    resultOn = false;
   },
   async play(kind, arena = '') {
     this.stop();
+    resultOn = true;
+    bgm.pause(); // nhạc nền nhường chỗ cho nhạc thắng/thua
     if (!enabled || !musicOn) return;
     const file = kind === 'win' ? 'assets/win.mp3' : 'assets/lose.mp3';
     if (await fileExists(file)) {
@@ -235,3 +244,57 @@ export const music = {
     }
   },
 };
+
+// ===== Nhạc nền: phát ngẫu nhiên các bài trong assets/music, hết bài thì sang bài ngẫu nhiên khác =====
+const TRACKS = [1, 2, 3, 4, 5].map((n) => `assets/music/${n}.mp3`);
+const BGM_VOL = { home: 0.5, game: 0.3 };
+let bgmEl = null;
+let bgmLast = -1;
+let bgmMode = 'home';
+let bgmWanted = false; // đã được yêu cầu phát (sau lần chạm đầu tiên)
+
+function pickTrack() {
+  if (TRACKS.length < 2) return 0;
+  let i;
+  do { i = Math.floor(Math.random() * TRACKS.length); } while (i === bgmLast);
+  bgmLast = i;
+  return i;
+}
+
+export const bgm = {
+  get track() { return bgmEl ? bgmLast + 1 : 0; },
+  get playing() { return !!bgmEl && !bgmEl.paused; },
+  // Bài mới ngẫu nhiên (khác bài vừa nghe). mode: 'home' (màn chào/sảnh) hoặc 'game' (nhỏ hơn để nghe rõ hiệu ứng)
+  next(mode = bgmMode) {
+    bgmMode = mode;
+    bgmWanted = true;
+    if (bgmEl) { bgmEl.pause(); bgmEl = null; }
+    if (!musicOn) return;
+    const el = new Audio(TRACKS[pickTrack()]);
+    el.preload = 'auto';
+    el.volume = BGM_VOL[bgmMode];
+    el.addEventListener('ended', () => { if (bgmEl === el) this.next(); });
+    el.addEventListener('error', () => { if (bgmEl === el) bgmEl = null; });
+    bgmEl = el;
+    if (!resultOn && !document.hidden) el.play().catch(() => {});
+  },
+  // Bắt đầu nếu chưa phát (gọi sau lần chạm đầu tiên — trình duyệt chặn tự phát trước đó)
+  ensure(mode = bgmMode) {
+    if (!bgmEl) this.next(mode);
+    else { this.setMode(mode); this.resume(); }
+  },
+  setMode(mode) { bgmMode = mode; if (bgmEl) bgmEl.volume = BGM_VOL[mode]; },
+  pause() { if (bgmEl) bgmEl.pause(); },
+  resume() {
+    if (!musicOn || !bgmWanted || resultOn || document.hidden) return;
+    if (!bgmEl) { this.next(); return; }
+    bgmEl.play().catch(() => {});
+  },
+};
+
+// Ẩn tab / khoá màn hình: dừng nhạc; quay lại: phát tiếp
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { bgm.pause(); if (musicEl) musicEl.pause(); }
+  else if (musicEl) musicEl.play().catch(() => {});
+  else if (!resultOn) bgm.resume();
+});

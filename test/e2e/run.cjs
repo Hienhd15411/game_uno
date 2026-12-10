@@ -321,6 +321,44 @@ const tap = (p, id) => tapSel(p, `#hand .slot[data-id="${id}"] .hc`);
     expect((await handLen(host)) === 2, 'đóng bảng chọn màu mà lá vẫn bị đánh');
   });
 
+  await scenario('Nhạc nền: chạm lần đầu thì phát, vào ván đổi bài ngẫu nhiên, thắng thì nhường nhạc thắng, nút tắt/bật', async (page) => {
+    const host = await page('host');
+    await host.goto(BASE + '/?net=local&debug=1');
+    await host.fill('#nm', 'Chủ'); // lần chạm đầu tiên
+    await host.click('.tagline');
+    await host.waitForTimeout(600);
+    const home = await host.evaluate(() => ({ els: [...document.querySelectorAll('audio')].length, t: window.__nou ? window.__nou.bgm.track : null }));
+    await host.click('#solo');
+    await host.waitForSelector('.game');
+    await host.waitForTimeout(800);
+    const b = () => host.evaluate(() => ({ track: window.__nou.bgm.track, playing: window.__nou.bgm.playing }));
+    const g1 = await b();
+    expect(g1.track >= 1 && g1.track <= 5, `vào ván phải có bài nền (track=${g1.track})`);
+    expect(g1.playing, 'nhạc nền không phát trong ván');
+    const ok = await host.evaluate(async () => (await fetch(`assets/music/${window.__nou.bgm.track}.mp3`, { method: 'HEAD' })).ok);
+    expect(ok, 'file nhạc không tải được');
+    // tắt rồi bật lại
+    await host.click('#b-music');
+    await host.waitForTimeout(200);
+    expect(!(await b()).playing, 'bấm tắt mà nhạc nền vẫn phát');
+    await host.click('#b-music');
+    await host.waitForTimeout(400);
+    expect((await b()).playing, 'bấm bật mà nhạc nền không phát lại');
+    // thắng ván → nhạc nền dừng
+    await rig(host, `s.turn = 0; s.pending = 0; s.drawn = null; s.color = 'b'; s.discard.push({ id: 9890, c: 'b', v: '1' });
+      s.players[0].hand = [{ id: 9891, c: 'b', v: '7' }]; s.players[0].safe = true;`);
+    await tap(host, 9891); await tap(host, 9891);
+    await host.waitForSelector('.result-sheet', { timeout: 4000 });
+    await host.waitForTimeout(500);
+    expect(!(await b()).playing, 'kết thúc ván mà nhạc nền vẫn phát đè nhạc thắng');
+    const before = (await b()).track;
+    await host.click('#again');
+    await host.waitForTimeout(900);
+    const g2 = await b();
+    expect(g2.playing && g2.track !== before, `ván mới phải đổi bài khác (cũ ${before}, mới ${g2.track}, phát ${g2.playing})`);
+    void home;
+  });
+
   await scenario('Sân Noel: tuần lộc, tuyết, không còn nhật ký ván, icon SVG', async (page) => {
     const { host } = await createRoom(page, { bots: 1, rules: { arena: 'noel' } });
     await start(host);

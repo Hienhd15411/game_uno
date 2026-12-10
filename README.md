@@ -29,6 +29,14 @@ Bộ bài: 108 lá + 2 lá +10 mỗi bộ. Tự dùng 2 bộ khi có từ 5 ngư
 ## Sân đấu linh thú
 Rừng Ngọc (Bạch Hổ) · Núi Lửa (Hỏa Long) · Vực Thẳm (Thủy Quái) · Thiên Không (Kim Ưng) · **Đêm Giáng Sinh (Tuần Lộc)** — linh thú vẽ SVG riêng (`src/beasts.js`), có chuyển động: hổ thở, rồng phun lửa, xúc tu đung đưa, ưng vỗ cánh, chuông tuần lộc lắc. Sân Noel có tuyết rơi, mặt sau bài đỏ viền vàng, mũ Noel trên ảnh đại diện và nhạc thắng Jingle Bells (giai điệu dân gian, tự tổng hợp). Linh thú phản ứng theo ván: gầm khi có +4 hoặc bị bắt, xoay khi đảo chiều, mắt đỏ khi có người còn 1 lá, nhảy mừng khi có người thắng.
 
+## Nhạc nền
+- 5 bài trong `assets/music/1.mp3` … `5.mp3` (do chủ dự án cung cấp; đã cân âm lượng và làm mờ đầu/cuối).
+- Mở trang: phát 1 bài ngẫu nhiên ngay sau lần chạm/bấm đầu tiên (trình duyệt chặn tự phát trước đó). Hết bài thì sang bài ngẫu nhiên khác.
+- Mỗi ván mới: đổi sang bài ngẫu nhiên khác bài đang nghe; trong ván nhạc nhỏ hơn để nghe rõ hiệu ứng.
+- Kết thúc ván: nhạc nền dừng nhường nhạc thắng/thua; ván mới thì phát lại.
+- Nút nốt nhạc (màn chào, sảnh, thanh trên bàn chơi) để tắt/bật, game nhớ lựa chọn. Ẩn tab thì tự dừng.
+- Thêm/bớt bài: sửa danh sách `TRACKS` trong `src/sound.js`.
+
 ## Nhạc khi kết thúc ván
 Người thắng: còi hơi + nhạc chiến thắng bass nặng; người thua: kèn buồn. Nhạc tự soạn bằng WebAudio. Muốn dùng nhạc riêng (có quyền sử dụng): thả `assets/win.mp3` / `assets/lose.mp3` — game phát đoạn 0–15 giây (đổi ở `CLIP_START`/`CLIP_END` trong `src/sound.js`).
 

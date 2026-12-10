@@ -2,7 +2,7 @@
 import { COLORS, COLOR_NAME, cardLabel, cardPoints, cardOwner } from './engine.js';
 import { HostRoom, ClientRoom } from './room.js';
 import { openHost, openClient, makeCode, normalizeCode } from './net.js';
-import { sound, sfx, buzz, music } from './sound.js';
+import { sound, sfx, buzz, music, bgm } from './sound.js';
 import { beastSVG } from './beasts.js';
 import { icon } from './icons.js';
 
@@ -322,6 +322,21 @@ function pickTarget() {
 }
 
 // ===================== Màn hình chào =====================
+// Nút bật/tắt nhạc nền (dùng ở màn chào, sảnh và bàn chơi)
+const musicBtn = (id) => `<button class="btn icon ghost ${music.on ? '' : 'off'}" id="${id}" aria-pressed="${music.on}" aria-label="Nhạc nền">${icon('music_notes')}</button>`;
+function bindMusicBtn(id) {
+  const b = $('#' + id);
+  if (!b) return;
+  b.onclick = () => {
+    sound.unlock();
+    const on = music.toggle();
+    if (on) bgm.ensure(view && view.phase === 'play' ? 'game' : 'home');
+    b.classList.toggle('off', !on);
+    b.setAttribute('aria-pressed', String(on));
+    toast(on ? 'Đã bật nhạc nền' : 'Đã tắt nhạc nền');
+  };
+}
+
 function saveMe() {
   localStorage.setItem('nou-name', me.name);
   localStorage.setItem('nou-avatar', me.avatar);
@@ -331,7 +346,7 @@ function renderHome(err = '') {
   closeOverlay();
   view = null;
   const roomParam = normalizeCode(params.get('room'));
-  app.innerHTML = `<section class="screen"><div class="panel">
+  app.innerHTML = `<section class="screen"><div class="screen-tools">${musicBtn('m-home')}</div><div class="panel">
     ${BRAND}
     <p class="tagline">Game bài đổi màu — tạo phòng, gửi mã, chơi ngay.</p>
     <div class="card-box"><div class="field"><label for="nm">Tên của bạn</label>
@@ -355,6 +370,7 @@ function renderHome(err = '') {
       <li>Chạm ảnh đại diện của người khác để ném cảm xúc hoặc giục họ.</li>
     </ul></details>
   </div></section>`;
+  bindMusicBtn('m-home');
   const nm = $('#nm');
   nm.addEventListener('input', () => {
     me.name = nm.value.trim();
@@ -440,7 +456,8 @@ function renderLobby() {
   const link = `${location.origin}${location.pathname}?room=${v.code}${NET === 'local' ? '&net=local' : ''}`;
   const hasScores = Object.values(v.scores || {}).some((x) => x > 0);
   applyArena(arenaOf(v));
-  app.innerHTML = `<section class="screen"><div class="panel">
+  bgm.setMode('home');
+  app.innerHTML = `<section class="screen"><div class="screen-tools">${musicBtn('m-lobby')}</div><div class="panel">
     <div class="card-box room-code"><span class="label">Mã phòng — gửi cho bạn bè</span><div class="code" aria-label="Mã phòng ${v.code.split('').join(' ')}">${v.code}</div>
       <div class="row"><button class="btn grow" id="copy">${icon('copy')} Sao chép link</button>${navigator.share ? `<button class="btn grow" id="share">${icon('share_network')} Chia sẻ</button>` : ''}</div></div>
     <div class="card-box"><h3 class="section-title"><span>Người chơi · ${v.seats.length}/8</span>${host ? `<button class="btn" id="addbot" ${v.seats.length >= 8 ? 'disabled' : ''}>${icon('plus')} Bot</button>` : ''}</h3>
@@ -469,6 +486,7 @@ function renderLobby() {
   };
   const sh = $('#share');
   if (sh) sh.onclick = () => navigator.share({ title: 'Vào chơi NoU', text: `Vào phòng ${v.code} chơi NoU với mình nhé!`, url: link }).catch(() => {});
+  bindMusicBtn('m-lobby');
   $('#leave').onclick = leaveRoom;
   $('#quick').onchange = (e) => { quickTap = e.target.checked; localStorage.setItem('nou-quick', quickTap ? '1' : '0'); };
   if (host) {
@@ -489,6 +507,7 @@ function buildGame() {
     <header class="topbar"><span class="title" aria-hidden="true">NoU</span><span class="roomtag" id="roomtag"></span><span class="spacer"></span>
       <button class="btn icon ghost" id="b-emoji" aria-label="Thả cảm xúc">${icon('smiley')}</button>
       <button class="btn icon ghost" id="b-chat" aria-label="Chat nhanh">${icon('chat_circle_dots')}</button>
+      ${musicBtn('b-music')}
       <button class="btn icon ghost" id="b-sound" aria-label="Bật/tắt âm thanh"></button>
       <button class="btn icon ghost" id="b-leave" aria-label="Rời phòng">${icon('sign_out')}</button></header>
     <div class="opponents" id="opps" aria-label="Người chơi khác"></div>
@@ -511,6 +530,7 @@ function buildGame() {
   const sIcon = (on) => icon(on ? 'speaker_high' : 'speaker_slash');
   $('#b-sound').innerHTML = sIcon(sound.on);
   $('#b-sound').onclick = () => { $('#b-sound').innerHTML = sIcon(sound.toggle()); };
+  bindMusicBtn('b-music');
   $('#b-leave').onclick = leaveRoom;
   $('#deck').onclick = () => {
     if (!canDraw()) return;
@@ -546,7 +566,7 @@ function act(a) {
 }
 
 function onView(v) {
-  if (params.get('debug') === '1') window.__nou = { room, view: v };
+  if (params.get('debug') === '1') window.__nou = { room, view: v, bgm };
   const prev = view;
   view = v;
   if (v.phase === 'lobby') { lastEv = 0; resultShown = false; renderLobby(); return; }
@@ -560,6 +580,8 @@ function onView(v) {
   sel = sel.filter((id) => v.hand.some((c) => c.id === id));
   if (sel.length && !isPlayableId(sel[0])) sel = [];
   if (v.phase === 'play' && prev && prev.phase === 'over') music.stop();
+  // mỗi ván mới: đổi sang 1 bài ngẫu nhiên
+  if (v.phase === 'play' && (!prev || prev.phase !== 'play')) bgm.next('game');
 
   captureHandRects();
   flipPending = true;
@@ -1224,8 +1246,8 @@ function showResult() {
   const ag = $('#again', o);
   if (ag) ag.onclick = () => { music.stop(); o.remove(); room.nextRound(); };
   const lb = $('#lobby', o);
-  if (lb) lb.onclick = () => { music.stop(); o.remove(); room.toLobby(); };
-  $('#quit', o).onclick = () => { music.stop(); o.remove(); leaveRoom(); };
+  if (lb) lb.onclick = () => { music.stop(); o.remove(); room.toLobby(); bgm.resume(); };
+  $('#quit', o).onclick = () => { music.stop(); o.remove(); leaveRoom(); bgm.setMode('home'); bgm.resume(); };
 }
 
 // ===================== Đồng hồ lượt =====================
@@ -1312,7 +1334,15 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'p' && myTurn() && view.drawn != null) act({ a: 'pass' });
   else if (k === 'c' && view.canChallenge) act({ a: 'challenge' });
 });
-document.addEventListener('pointerdown', () => sound.unlock(), { once: true });
+// Trình duyệt chỉ cho phát tiếng sau lần chạm/bấm phím đầu tiên → bật nhạc nền lúc đó
+function firstGesture() {
+  sound.unlock();
+  bgm.ensure(view && view.phase === 'play' ? 'game' : 'home');
+  removeEventListener('pointerdown', firstGesture, true);
+  removeEventListener('keydown', firstGesture, true);
+}
+addEventListener('pointerdown', firstGesture, true);
+addEventListener('keydown', firstGesture, true);
 
 // ===================== Khởi động =====================
 (function boot() {
