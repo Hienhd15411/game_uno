@@ -143,10 +143,15 @@ async function tapSel(p, sel, touch) {
       if (!el) return null;
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       const r = el.getBoundingClientRect();
-      for (const fy of [0.55, 0.4, 0.7, 0.25]) for (let fx = 0.08; fx < 1; fx += 0.12) {
-        const x = r.left + r.width * fx; const y = r.top + r.height * fy;
-        const h = document.elementFromPoint(x, y);
-        if (h && el.contains(h)) return { x, y };
+      // chạm vào GIỮA phần đang lộ ra (như người thật), không chạm sát mép:
+      // Chrome trên điện thoại tự "nắn" cú chạm sát mép sang phần tử bên cạnh
+      for (const fy of [0.55, 0.4, 0.7, 0.25]) {
+        const xs = [];
+        for (let x = Math.max(0, r.left + 2); x < Math.min(innerWidth, r.right - 2); x += 3) {
+          const hit = document.elementFromPoint(x, r.top + r.height * fy);
+          if (hit && el.contains(hit)) xs.push(x);
+        }
+        if (xs.length) return { x: xs[Math.floor(xs.length / 2)], y: r.top + r.height * fy };
       }
       return null;
     }, sel);
@@ -242,7 +247,7 @@ const notes = [];
     const p = await ctx.newPage();
     const issues = [];
     p.on('pageerror', (e) => issues.push({ code: 'LOI_JS', msg: e.message }));
-    const arena = ARENAS[i % ARENAS.length];
+    const arena = process.env.QC_ARENA || ARENAS[ALL_VIEWPORTS.indexOf(vp) % ARENAS.length];
     await p.goto(BASE + '/?net=local&debug=1');
     await p.fill('#nm', 'QC');
     await p.screenshot({ path: path.join(OUT, `${name}-trang-chu.png`) });

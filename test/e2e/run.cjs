@@ -98,13 +98,15 @@ async function tapSel(p, sel) {
       if (!el) return null;
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       const r = el.getBoundingClientRect();
+      // chạm vào GIỮA phần đang lộ ra (như người thật), không chạm sát mép:
+      // Chrome trên điện thoại tự "nắn" cú chạm sát mép sang phần tử bên cạnh
       for (const fy of [0.55, 0.4, 0.7, 0.25]) {
-        for (let fx = 0.08; fx < 1; fx += 0.12) {
-          const x = r.left + r.width * fx;
-          const y = r.top + r.height * fy;
-          const hit = document.elementFromPoint(x, y);
-          if (hit && el.contains(hit)) return { x, y };
+        const xs = [];
+        for (let x = Math.max(0, r.left + 2); x < Math.min(innerWidth, r.right - 2); x += 3) {
+          const hit = document.elementFromPoint(x, r.top + r.height * fy);
+          if (hit && el.contains(hit)) xs.push(x);
         }
+        if (xs.length) return { x: xs[Math.floor(xs.length / 2)], y: r.top + r.height * fy };
       }
       return null;
     }, sel);

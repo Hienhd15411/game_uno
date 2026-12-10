@@ -134,12 +134,20 @@ const sortHand = (h) => h.slice().sort((a, b) => ORDER_C[a.c] - ORDER_C[b.c] || 
 // ===================== Tiện ích UI =====================
 function toast(text, err = false) {
   const wrap = $('#toasts');
+  // cùng nội dung đang hiện → làm mới cái cũ thay vì xếp chồng
+  const same = [...wrap.children].find((t) => t.textContent === text);
+  if (same) {
+    clearTimeout(same._t);
+    same._t = setTimeout(() => same.remove(), 2800);
+    if (!REDUCED) same.animate([{ transform: 'scale(1.06)' }, { transform: 'scale(1)' }], { duration: 180 });
+    return;
+  }
   const el = document.createElement('div');
   el.className = 'toast' + (err ? ' err' : '');
   el.textContent = text;
   wrap.appendChild(el);
   while (wrap.children.length > 3) wrap.firstChild.remove();
-  setTimeout(() => el.remove(), 2800);
+  el._t = setTimeout(() => el.remove(), 2800);
 }
 function announce(text) { const sr = $('#sr'); sr.textContent = ''; setTimeout(() => { sr.textContent = text; }, 30); }
 const nameOf = (id) => {
