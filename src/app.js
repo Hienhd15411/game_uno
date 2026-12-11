@@ -402,8 +402,21 @@ function renderHome(err = '') {
 }
 
 function busy(text) {
-  app.innerHTML = `<section class="screen"><div class="panel" style="text-align:center">${BRAND}<p>${esc(text)}</p></div></section>`;
+  app.innerHTML = `<section class="screen"><div class="panel" style="text-align:center">${BRAND}<p>${esc(text)}</p><p class="hint" id="busy-st" role="status" aria-live="polite"></p></div></section>`;
 }
+function busyStatus(text) { const el = $('#busy-st'); if (el) el.textContent = text; }
+
+// Giữ màn hình chủ phòng luôn sáng: màn hình tắt → trình duyệt dừng trang → bạn bè không vào được
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock && document.visibilityState === 'visible') {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => { if (room && room.isHost && room.mode !== 'solo') keepAwake(true); });
 
 const listener = {
   view: (v) => onView(v),
@@ -429,7 +442,7 @@ async function startHost(mode, resumeCode = null, snapshot = null) {
   }
   if (!t) { renderHome('Không tạo được phòng'); return; }
   room = new HostRoom({ transport: t, code, mode, me: { ...me }, listener, snapshot });
-  if (mode !== 'solo') history.replaceState(null, '', `?room=${code}&host=1${NET === 'local' ? '&net=local' : ''}`);
+  if (mode !== 'solo') { history.replaceState(null, '', `?room=${code}&host=1${NET === 'local' ? '&net=local' : ''}`); keepAwake(true); }
   else { room.addBot(); room.addBot(); room.addBot(); room.start(); }
 }
 
@@ -438,7 +451,7 @@ async function joinRoom(raw) {
   if (code.length !== 4) { $('#err').textContent = 'Mã phòng gồm 4 ký tự'; return; }
   saveMe();
   busy(`Đang vào phòng ${code}…`);
-  const r = new ClientRoom({ connect: () => openClient(code, NET), code, mode: NET, me: { ...me }, listener });
+  const r = new ClientRoom({ connect: () => openClient(code, NET, busyStatus), code, mode: NET, me: { ...me }, listener });
   room = r;
   try { await r.open(); }
   catch (e) { room = null; renderHome(e.message); return; }
@@ -449,6 +462,7 @@ function leaveRoom() {
   if (!room) return;
   if (room.isHost && room.mode !== 'solo' && !confirm('Đóng phòng? Mọi người trong phòng sẽ bị thoát.')) return;
   room.leave();
+  keepAwake(false);
   room = null;
   view = null;
   lastEv = 0;
@@ -467,7 +481,7 @@ function renderLobby() {
   bgm.setMode('home');
   app.innerHTML = `<section class="screen"><div class="screen-tools">${musicBtn('m-lobby')}</div><div class="panel">
     <div class="card-box room-code"><span class="label">Mã phòng — gửi cho bạn bè</span><div class="code" aria-label="Mã phòng ${v.code.split('').join(' ')}">${v.code}</div>
-      <div class="row"><button class="btn grow" id="copy">${icon('copy')} Sao chép link</button>${navigator.share ? `<button class="btn grow" id="share">${icon('share_network')} Chia sẻ</button>` : ''}</div></div>
+      <div class="row"><button class="btn grow" id="copy">${icon('copy')} Sao chép link</button>${navigator.share ? `<button class="btn grow" id="share">${icon('share_network')} Chia sẻ</button>` : ''}</div>${host && NET !== 'local' ? '<p class="hint">Giữ NoU mở trên màn hình đến khi mọi người vào xong — đóng hoặc chuyển app lâu thì bạn bè không vào được.</p>' : ''}</div>
     <div class="card-box"><h3 class="section-title"><span>Người chơi · ${v.seats.length}/8</span>${host ? `<button class="btn" id="addbot" ${v.seats.length >= 8 ? 'disabled' : ''}>${icon('plus')} Bot</button>` : ''}</h3>
     <ul class="seat-list" aria-label="Người chơi">${v.seats.map((s) => `<li>${chip(s, 'sm')}<span class="nm">${esc(s.name)}${s.id === v.you ? ' (bạn)' : ''}</span>
       ${s.host ? `<span class="tag host">${icon('crown')} Chủ</span>` : ''}${s.bot ? `<span class="tag">${icon('robot')} Bot</span>` : ''}${!s.connected ? `<span class="tag off">${icon('wifi_slash')} Mất mạng</span>` : ''}

@@ -71,7 +71,8 @@ Chủ phòng là "máy chủ": mọi hành động gửi về chủ phòng kiể
 CI chạy theo thứ tự **test luật → test trình duyệt → deploy**; test nào trượt thì không deploy.
 ```bash
 npm test            # luật + fuzz 1500 ván ngẫu nhiên (bất biến: không mất/trùng lá, rút thường +1, phạt = tổng chuỗi, không kẹt, không lộ bài)
-npm run test:e2e    # 11 kịch bản trình duyệt thật (Playwright): rút bài, bị phạt, combo, đảo chiều đôi, +10, lá 0, bắt NoU, đồng bộ luật, thắng ván, chơi trọn ván
+npm run test:e2e    # 17 kịch bản trình duyệt thật (Playwright): rút bài, bị phạt, combo, đảo chiều đôi, +10, lá 0, bắt NoU, đồng bộ luật, thắng ván, chơi trọn ván
+npm run test:p2p    # kết nối P2P thật (WebRTC + máy chủ ghép phòng cục bộ): vào bằng link/mã, chờ chủ phòng quay lại, mã sai, mạng chặn P2P
 python3 -m http.server 8080   # chơi thử tại http://localhost:8080 — nhiều tab cùng máy: thêm ?net=local
 ```
 

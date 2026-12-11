@@ -6,9 +6,12 @@
     "test": "node --test test/*.test.js",
     "test:e2e": "node test/e2e/run.cjs",
     "start": "python3 -m http.server 8080",
-    "test:qc": "node test/qc/qc.cjs"
+    "test:qc": "node test/qc/qc.cjs",
+    "test:p2p": "node test/e2e/p2p.cjs"
   },
   "devDependencies": {
-    "playwright": "1.63.0"
+    "playwright": "1.63.0",
+    "peer": "1.0.2",
+    "peerjs": "1.5.4"
   }
 }
