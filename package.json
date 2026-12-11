@@ -7,7 +7,8 @@
     "test:e2e": "node test/e2e/run.cjs",
     "start": "python3 -m http.server 8080",
     "test:qc": "node test/qc/qc.cjs",
-    "test:p2p": "node test/e2e/p2p.cjs"
+    "test:p2p": "node test/e2e/p2p.cjs",
+    "test:cloud": "node test/e2e/cloud.cjs"
   },
   "devDependencies": {
     "playwright": "1.63.0",

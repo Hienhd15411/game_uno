@@ -182,11 +182,159 @@ async function localClient(code) {
   });
 }
 
+// ---------- Supabase Realtime (qua máy chủ, chạy được trên mọi mạng: 4G, Wi-Fi công ty…) ----------
+// Mỗi phòng có 1 kênh sảnh "nou-CODE" (xin vào, kiểm tra trùng mã) và mỗi khách 1 kênh riêng
+// "nou-CODE-<id>" để chủ phòng gửi view riêng → khách không nhận tin của người khác, đỡ tốn quota.
+const cfg = () => window.NOU_CONFIG || {};
+export const hasCloud = () => !!(cfg().supabaseUrl && cfg().supabaseKey);
+const HB = 4000; // nhịp tim
+const DEAD = 15000; // im lặng quá lâu = mất kết nối
+let sbClient = null;
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = resolve;
+    s.onerror = () => reject(new Error('Không tải được thư viện kết nối — kiểm tra mạng'));
+    document.head.appendChild(s);
+  });
+}
+
+async function supa() {
+  if (sbClient) return sbClient;
+  if (!window.supabase) await loadScript(new URL('./vendor/supabase.js', import.meta.url).href);
+  sbClient = window.supabase.createClient(cfg().supabaseUrl, cfg().supabaseKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    realtime: { params: { eventsPerSecond: 40 } },
+  });
+  return sbClient;
+}
+
+function subscribe(sb, topic, ms = 12000) {
+  const ch = sb.channel(topic, { config: { broadcast: { self: false, ack: false } } });
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Không kết nối được máy chủ — kiểm tra mạng rồi thử lại')), ms);
+    ch.subscribe((status) => {
+      if (status === 'SUBSCRIBED') { clearTimeout(timer); resolve(ch); }
+      else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') { clearTimeout(timer); reject(new Error('Không kết nối được máy chủ — kiểm tra mạng rồi thử lại')); }
+    });
+  });
+  return { ch, ready };
+}
+const say = (ch, event, payload) => ch.send({ type: 'broadcast', event, payload });
+const rid = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => (b % 36).toString(36)).join('');
+
+async function cloudHost(code) {
+  const sb = await supa();
+  const t = hostShell();
+  const me = rid(8);
+  const peers = new Map(); // id → { ch, seen, sent }
+  const lobby = subscribe(sb, 'nou-' + code);
+  let live = false;
+  let taken = false;
+  lobby.ch.on('broadcast', { event: 'taken' }, ({ payload: m }) => { if (m && m.to === me) taken = true; });
+  lobby.ch.on('broadcast', { event: 'probe' }, ({ payload: m }) => { if (live && m && m.from) say(lobby.ch, 'taken', { to: m.from }); });
+  lobby.ch.on('broadcast', { event: 'join' }, async ({ payload: m }) => {
+    if (!live || !m || typeof m.from !== 'string' || !/^[a-z0-9]{8,16}$/.test(m.from)) return;
+    let p = peers.get(m.from);
+    if (!p) {
+      const sub = subscribe(sb, `nou-${code}-${m.from}`);
+      p = { ch: sub.ch, seen: Date.now(), sent: 0, ready: sub.ready };
+      peers.set(m.from, p);
+      sub.ch.on('broadcast', { event: 'c' }, ({ payload: x }) => {
+        if (!x || peers.get(m.from) !== p) return;
+        p.seen = Date.now();
+        if (x.k === 'data') t.onData(m.from, x.d);
+        else if (x.k === 'leave') gone(m.from);
+      });
+      try { await sub.ready; } catch { peers.delete(m.from); sb.removeChannel(sub.ch); return; }
+      t.onJoin(m.from);
+    } else { try { await p.ready; } catch { return; } }
+    p.seen = Date.now();
+    say(lobby.ch, 'accept', { to: m.from });
+  });
+  const gone = (id) => {
+    const p = peers.get(id);
+    if (!p) return;
+    peers.delete(id);
+    sb.removeChannel(p.ch);
+    t.onLeave(id);
+  };
+  const out = (id, x) => { const p = peers.get(id); if (p) { p.sent = Date.now(); say(p.ch, 'h', x); } };
+  const iv = setInterval(() => {
+    const now = Date.now();
+    for (const [id, p] of peers) {
+      if (now - p.seen > DEAD) gone(id);
+      else if (now - p.sent > HB) out(id, { k: 'hb' });
+    }
+  }, 1000);
+  try { await lobby.ready; } catch (e) { clearInterval(iv); sb.removeChannel(lobby.ch); throw e; }
+  // Mã đã có chủ phòng khác đang mở → báo trùng để tạo mã mới
+  say(lobby.ch, 'probe', { from: me });
+  await new Promise((r) => setTimeout(r, 900));
+  if (taken) { clearInterval(iv); sb.removeChannel(lobby.ch); throw Object.assign(new Error('Mã phòng đang được dùng'), { type: 'unavailable-id' }); }
+  live = true;
+  t.send = (id, msg) => out(id, { k: 'data', d: msg });
+  t.drop = (id) => { out(id, { k: 'kick' }); setTimeout(() => gone(id), 300); };
+  t.close = () => {
+    clearInterval(iv);
+    for (const id of [...peers.keys()]) out(id, { k: 'kick' });
+    setTimeout(() => { for (const p of peers.values()) sb.removeChannel(p.ch); peers.clear(); sb.removeChannel(lobby.ch); }, 300);
+  };
+  return t;
+}
+
+async function cloudClient(code, onStatus = () => {}) {
+  const sb = await supa();
+  const me = rid(12);
+  const t = { onData() {}, onClose() {}, send() {}, close() {} };
+  const mine = subscribe(sb, `nou-${code}-${me}`);
+  const lobby = subscribe(sb, 'nou-' + code);
+  let accepted = false;
+  let closed = false;
+  let seen = Date.now();
+  let iv = null;
+  const end = () => {
+    if (closed) return;
+    closed = true; clearInterval(iv);
+    sb.removeChannel(mine.ch); sb.removeChannel(lobby.ch);
+  };
+  mine.ch.on('broadcast', { event: 'h' }, ({ payload: x }) => {
+    if (!x || closed) return;
+    seen = Date.now();
+    if (x.k === 'data') t.onData(x.d);
+    else if (x.k === 'kick') { end(); t.onClose(); }
+  });
+  try { await Promise.all([mine.ready, lobby.ready]); } catch (e) { end(); throw e; }
+  onStatus('Đang tìm phòng…');
+  await new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    lobby.ch.on('broadcast', { event: 'accept' }, ({ payload: m }) => { if (m && m.to === me && !accepted) { accepted = true; resolve(); } });
+    const ask = () => {
+      if (accepted || closed) return;
+      if (Date.now() - t0 > 30000) { end(); reject(new Error('Không thấy phòng — kiểm tra mã, và nhờ chủ phòng mở NoU trên màn hình')); return; }
+      if (Date.now() - t0 > 3000) onStatus('Chưa thấy phòng — đang chờ chủ phòng mở NoU…');
+      say(lobby.ch, 'join', { from: me });
+      setTimeout(ask, 1500);
+    };
+    ask();
+  });
+  sb.removeChannel(lobby.ch); // vào rồi thì rời kênh sảnh, chỉ nghe kênh riêng
+  seen = Date.now();
+  iv = setInterval(() => { if (Date.now() - seen > DEAD) { end(); t.onClose(); } }, 1000);
+  t.send = (msg) => { if (!closed) say(mine.ch, 'c', { k: 'data', d: msg }); };
+  t.close = () => { if (!closed) say(mine.ch, 'c', { k: 'leave' }); setTimeout(end, 200); };
+  addEventListener('pagehide', () => { try { t.close(); } catch { /* noop */ } });
+  return t;
+}
+
 export function openHost(code, mode) {
   if (mode === 'solo') return Promise.resolve(hostShell());
+  if (mode === 'cloud') return cloudHost(code);
   return mode === 'local' ? localHost(code) : peerHost(code);
 }
 
 export function openClient(code, mode, onStatus) {
+  if (mode === 'cloud') return cloudClient(code, onStatus);
   return mode === 'local' ? localClient(code) : peerClient(code, onStatus);
 }

@@ -1,7 +1,7 @@
 // NoU — giao diện. Chủ phòng chạy HostRoom (giữ luật), người khác chạy ClientRoom.
 import { COLORS, COLOR_NAME, cardLabel, cardPoints, cardOwner } from './engine.js';
 import { HostRoom, ClientRoom } from './room.js';
-import { openHost, openClient, makeCode, normalizeCode } from './net.js';
+import { openHost, openClient, makeCode, normalizeCode, hasCloud } from './net.js';
 import { sound, sfx, buzz, music, bgm } from './sound.js';
 import { beastSVG } from './beasts.js';
 import { icon } from './icons.js';
@@ -10,7 +10,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const fxLayer = $('#fx-layer');
 const params = new URLSearchParams(location.search);
-const NET = params.get('net') === 'local' ? 'local' : 'peer';
+// local: nhiều tab cùng máy (test) · cloud: qua Supabase Realtime (mặc định khi có cấu hình) · peer: WebRTC P2P
+const NET = params.get('net') === 'local' ? 'local' : params.get('net') !== 'peer' && hasCloud() ? 'cloud' : 'peer';
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // Avatar = vòng tròn màu kiểu đồng xu poker (c0…c11) + chữ cái đầu tên; màu khai báo ở styles.css (--av-N)
@@ -1372,7 +1373,7 @@ addEventListener('keydown', firstGesture, true);
   if (code && params.get('host') === '1') {
     let snap = null;
     try { snap = JSON.parse(localStorage.getItem('nou-host-' + code) || 'null'); } catch { snap = null; }
-    if (snap) { startHost(snap.mode || NET, code, snap); return; }
+    if (snap) { startHost(snap.mode === 'solo' ? 'solo' : NET, code, snap); return; }
   }
   renderHome();
 })();

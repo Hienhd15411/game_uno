@@ -1,6 +1,6 @@
 # NoU — game bài đổi màu chơi cùng bạn bè
 
-Game bài "xả bài" nhiều người chơi (2–8), chạy hoàn toàn trên trình duyệt. Kết nối **P2P (WebRTC qua PeerJS)**, không cần server riêng. Deploy tĩnh trên GitHub Pages.
+Game bài "xả bài" nhiều người chơi (2–8), chạy hoàn toàn trên trình duyệt. Kết nối qua **Supabase Realtime** (chạy được trên mọi mạng: 4G, Wi-Fi công ty), dự phòng P2P (PeerJS) khi chưa cấu hình. Deploy tĩnh: **https://nou-game.netlify.app** và GitHub Pages.
 
 ## Cách chơi nhanh
 1. Một người bấm **Tạo phòng mới**, gửi mã 4 ký tự hoặc link mời cho bạn bè.
@@ -61,7 +61,10 @@ index.html, styles.css   giao diện (token màu ở đầu styles.css)
 src/engine.js            luật thuần — nguồn sự thật, có test
 src/bot.js               bot (chỉ nhìn bài mình + số lá người khác)
 src/room.js              HostRoom (giữ state, phát view riêng từng người) / ClientRoom
-src/net.js               PeerJS (P2P) hoặc BroadcastChannel (?net=local, nhiều tab cùng máy)
+src/net.js               Supabase Realtime (mặc định), PeerJS (?net=peer) hoặc BroadcastChannel (?net=local, nhiều tab cùng máy)
+src/config.js            URL + anon key Supabase (CI ghi khi deploy; để trống = P2P)
+src/vendor/supabase.js   supabase-js 2.120.0 (MIT), tự host — không phụ thuộc CDN
+scripts/netlify-deploy.sh  deploy Netlify qua API (CI chạy khi có secret NETLIFY_AUTH_TOKEN)
 src/app.js               UI, hiệu ứng, tương tác
 src/sound.js             âm thanh WebAudio + rung
 ```
@@ -72,6 +75,7 @@ CI chạy theo thứ tự **test luật → test trình duyệt → deploy**; te
 ```bash
 npm test            # luật + fuzz 1500 ván ngẫu nhiên (bất biến: không mất/trùng lá, rút thường +1, phạt = tổng chuỗi, không kẹt, không lộ bài)
 npm run test:e2e    # 17 kịch bản trình duyệt thật (Playwright): rút bài, bị phạt, combo, đảo chiều đôi, +10, lá 0, bắt NoU, đồng bộ luật, thắng ván, chơi trọn ván
+npm run test:cloud  # chơi qua Supabase Realtime: SUPA_URL=… SUPA_KEY=<anon key> (vd. `npx supabase start` cục bộ)
 npm run test:p2p    # kết nối P2P thật (WebRTC + máy chủ ghép phòng cục bộ): vào bằng link/mã, chờ chủ phòng quay lại, mã sai, mạng chặn P2P
 python3 -m http.server 8080   # chơi thử tại http://localhost:8080 — nhiều tab cùng máy: thêm ?net=local
 ```
@@ -81,5 +85,6 @@ python3 -m http.server 8080   # chơi thử tại http://localhost:8080 — nhi�
 - Agent `game-qc` (`.claude/agents/game-qc.md`): Claude chạy cả 3 bộ test, mở từng ảnh soi bằng mắt và trả về bảng lỗi kèm bằng chứng.
 
 ## Giới hạn đã biết
-- P2P dùng máy chủ ghép phòng công khai của PeerJS và STUN của Google; một số mạng 4G/công ty chặn WebRTC thì không vào được phòng (cần TURN server).
+- Supabase Realtime: mỗi phòng 1 kênh sảnh `nou-CODE` + mỗi khách 1 kênh riêng (khách không nhận view của người khác). Dùng chung project Supabase với VNQ; gói Free có hạn mức tin nhắn/tháng và project tự tạm dừng khi lâu không dùng.
+- Chế độ P2P (?net=peer) dùng máy chủ ghép phòng công khai của PeerJS; một số mạng 4G/công ty chặn WebRTC thì không vào được phòng.
 - Chủ phòng đóng tab thì phòng dừng (người khác thấy thông báo); mở lại link chủ phòng trên cùng trình duyệt sẽ khôi phục ván.
